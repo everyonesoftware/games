@@ -20,7 +20,7 @@ import (
 	"unicode/utf8"
 )
 
-const version = "0.1.0"
+var version = "0.1.0" // Replaced with the commit-count version for Docker builds.
 const maxLibraryEntries = 10000
 const maxGames = 2000
 const maxCatalogBytes = 1 << 20

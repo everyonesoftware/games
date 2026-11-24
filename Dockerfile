@@ -1,11 +1,17 @@
 FROM golang:1.25.14-bookworm AS build
 WORKDIR /src
+ARG GAMES_VERSION=0.1.0
 COPY apps/web/go.mod apps/web/server.go ./
 COPY apps/web/static/ ./static/
-RUN CGO_ENABLED=0 GOTOOLCHAIN=local go build -trimpath -ldflags="-s -w" -o /out/games .
+RUN CGO_ENABLED=0 GOTOOLCHAIN=local go build -trimpath -ldflags="-s -w -X main.version=${GAMES_VERSION}" -o /out/games .
 
 FROM scratch
-LABEL org.opencontainers.image.title="Games Server" org.opencontainers.image.version="0.1.0"
+ARG GAMES_VERSION=0.1.0
+ARG GAMES_SOURCE_SHA
+LABEL org.opencontainers.image.title="Games Server" \
+      org.opencontainers.image.source="https://github.com/everyonesoftware/games" \
+      org.opencontainers.image.revision="${GAMES_SOURCE_SHA}" \
+      org.opencontainers.image.version="${GAMES_VERSION}"
 COPY --from=build /out/games /games
 WORKDIR /library
 USER 65532:65532

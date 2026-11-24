@@ -4,12 +4,14 @@ A local-first game library with a self-hosted web server and native clients. The
 
 ## Current downloads
 
-| Platform | Status | Build locally |
-| --- | --- | --- |
-| Web / Docker | No published image | See below |
-| Windows x64 | No published installer | [Windows build and validation](apps/windows/README.md) |
-| Android | No published APK | [Android phone build](apps/android/README.md) |
-| Android TV | No published APK | [Android TV build](apps/android/README.md) |
+<!-- games-downloads:start -->
+| Platform | Version | Download | Status |
+| --- | --- | --- | --- |
+| Web / Docker | — | [Build locally](#run-the-web-app) | Not published |
+| Windows x64 | — | [Build locally](apps/windows/README.md) | Not published |
+| Android | — | [Build locally](apps/android/README.md) | Not published |
+| Android TV | — | [Build locally](apps/android/README.md) | Not published |
+<!-- games-downloads:end -->
 
 ## Run the web app
 

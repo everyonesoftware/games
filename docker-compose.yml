@@ -1,6 +1,6 @@
 services:
   games:
-    image: games:0.1.0
+    image: ${GAMES_IMAGE:-games:0.1.0}
     build:
       context: .
     pull_policy: build

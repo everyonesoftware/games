@@ -1,0 +1,99 @@
+import assert from 'node:assert/strict';
+import { spawn, spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { mkdtemp, mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promises';
+import { createServer } from 'node:http';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { once } from 'node:events';
+import { test } from 'node:test';
+import { fileURLToPath } from 'node:url';
+import { gunzipSync } from 'node:zlib';
+
+const root = fileURLToPath(new URL('../../../', import.meta.url));
+const sha = spawnSync('git', ['rev-parse', 'HEAD'], { cwd: root, encoding: 'utf8' }).stdout.trim();
+const count = spawnSync('git', ['rev-list', '--count', 'HEAD'], { cwd: root, encoding: 'utf8' }).stdout.trim();
+const version = `0.1.${count}`;
+const image = `ghcr.io/everyonesoftware/games:${version}`;
+
+test('build rejects a version that does not match Git before invoking Docker', () => {
+  const result = spawnSync('bash', ['apps/web/build-image.sh', `0.1.${Number(count) + 1}`, sha], { cwd: root, encoding: 'utf8' });
+  assert.notEqual(result.status, 0);
+  assert.match(result.stderr, /expected version/);
+});
+
+test('staging reloads the saved image before smoke, retries a reset, and records archive integrity', async () => {
+  const temp = await mkdtemp(join(tmpdir(), 'games-image-test-'));
+  let healthRequests = 0;
+  let server;
+  try {
+    const id = createHash('sha256').update('Smoke_Test.SFC').digest('hex');
+    const responses = {
+      '/': '<title>Games</title>',
+      '/app.js': 'console.log("games");',
+      '/styles.css': 'body {}',
+      '/favicon.svg': '<svg/>',
+      '/api/v1/version': JSON.stringify({ version }),
+      '/api/v1/library': JSON.stringify({ games: [{ id, title: 'Smoke Test', platform: 'snes' }] }),
+    };
+    server = createServer((req, res) => {
+      if (req.url === '/healthz') {
+        if (++healthRequests === 1) return req.socket.resetAndDestroy();
+        return res.end('{"status":"ok"}');
+      }
+      if (Object.hasOwn(responses, req.url)) return res.end(responses[req.url]);
+      res.writeHead(404).end();
+    }).listen(0, '127.0.0.1');
+    await once(server, 'listening');
+    await mkdir(join(temp, 'bin'));
+    await writeFile(join(temp, 'bin/docker'), `#!/usr/bin/env bash
+set -eu
+state=$TMPDIR/docker-state
+case "$1 $2" in
+  'build --build-arg')
+    [[ "$*" == "build --build-arg GAMES_VERSION=$EXPECTED_VERSION --build-arg GAMES_SOURCE_SHA=$EXPECTED_SHA --tag $EXPECTED_IMAGE ." ]]
+    [[ ! -e $state ]]
+    printf 'built' > "$state" ;;
+  'image inspect')
+    [[ -e $state && "\${!#}" == "$EXPECTED_IMAGE" ]]
+    case "$*" in
+      *Config.Labels*) printf '%s\\n' "$EXPECTED_IMAGE_METADATA" ;;
+      *) printf 'sha256:test-image\\n' ;;
+    esac ;;
+  'image save') [[ $(<"$state") == built && "\${!#}" == "$EXPECTED_IMAGE" ]]; printf 'test archive' ;;
+  'image rm') [[ "\${!#}" == "$EXPECTED_IMAGE" ]]; rm "$state" ;;
+  'image load') [[ ! -e $state && $(gzip -dc -- "\${!#}") == 'test archive' ]]; printf 'loaded' > "$state" ;;
+  'network create') printf 'network-id\\n' ;;
+  'network rm') touch "$TMPDIR/network-removed" ;;
+  'container rm') touch "$TMPDIR/container-removed" ;;
+  'container exec'|'container logs') ;;
+  'container port') printf '127.0.0.1:%s\\n' "$TEST_PORT" ;;
+  'container run') [[ $(<"$state") == loaded && "\${!#}" == "$EXPECTED_IMAGE" ]]; printf 'container-id\\n' ;;
+  *) printf 'Unexpected Docker command: %s\\n' "$*" >&2; exit 1 ;;
+esac
+`, { mode: 0o755 });
+    const out = join(temp, 'out');
+    const child = spawn('bash', ['apps/web/stage-image.sh', version, sha, out], {
+      cwd: root, env: { ...process.env, PATH: `${join(temp, 'bin')}:${process.env.PATH}`, TMPDIR: temp,
+        EXPECTED_IMAGE: image, EXPECTED_VERSION: version, EXPECTED_SHA: sha,
+        TEST_PORT: String(server.address().port), EXPECTED_IMAGE_METADATA: `https://github.com/everyonesoftware/games ${sha} ${version}` },
+      stdio: ['ignore', 'ignore', 'pipe'],
+    });
+    let stderr = '';
+    child.stderr.setEncoding('utf8').on('data', (chunk) => { stderr += chunk; });
+    const [status] = await once(child, 'close');
+    assert.equal(status, 0, stderr);
+    assert.equal(healthRequests, 2);
+    assert.deepEqual((await readdir(temp)).sort(), ['bin', 'container-removed', 'network-removed', 'out']);
+    assert.deepEqual((await readdir(out)).sort(), ['image.tar.gz', 'web.json']);
+    const archive = await readFile(join(out, 'image.tar.gz'));
+    assert.equal(gunzipSync(archive).toString(), 'test archive');
+    assert.deepEqual(JSON.parse(await readFile(join(out, 'web.json'), 'utf8')), {
+      platform: 'web', version, source: sha,
+      files: [{ name: 'image.tar.gz', sha256: createHash('sha256').update(archive).digest('hex'), size: archive.length }],
+    });
+  } finally {
+    server?.close();
+    await rm(temp, { recursive: true, force: true });
+  }
+});

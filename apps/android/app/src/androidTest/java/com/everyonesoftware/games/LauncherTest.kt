@@ -42,7 +42,7 @@ class LauncherTest {
                 })
             }
             instrument.waitForIdleSync()
-            assertEquals("Current Version: 0.1.0", activity.findViewWithTag<TextView>("version").text.toString())
+            assertEquals("Current Version: ${BuildConfig.VERSION_NAME}", activity.findViewWithTag<TextView>("version").text.toString())
             val check = activity.findViewWithTag<Button>("check")
             if (BuildConfig.TV) {
                 assertSame(check, activity.currentFocus)

@@ -1,0 +1,9 @@
+# Games builds and publication
+
+`.github/workflows/ci.yml` uses one full-history validator, parallel Web/Docker, Windows, Android Phone and Android TV builds, then a serialized publisher. A SHA with N reachable commits is version `0.1.N` (Android versionCode `N`, release tag `v0.1.N`). Merge commits and any automated download-table commit count as Git history. CI checks the selected source and archive hashes; a stale job does not advance Latest. Pull requests build and verify without writing releases or packages.
+
+Web goes to `ghcr.io/everyonesoftware/games` as the versioned image and `latest`. It is linked to this private repository through its OCI source label and the repository workflow token. The retained image is tested before upload and its immutable registry digest is checked after publication. This publishes a container image; it does not deploy it to a server.
+
+Windows, Android Phone and Android TV use one GitHub Release per published native version. Unchanged platform downloads point back to their original assets. The initial native release requires all three outputs. Android production signing requires `GAMES_KEYSTORE_BASE64`, `GAMES_KEYSTORE_PASSWORD`, `GAMES_KEY_ALIAS`, and `GAMES_KEY_PASSWORD`. Never replace an established key or use a debug APK for publication. Without production signing the workflow tests Android but holds the initial native release, while GHCR can publish independently. Android release signing is shared across the two Games application IDs, not with Music. Once provisioned, dispatch the workflow on main to publish pending outputs from their verified baselines.
+
+The release workflow does not make this repository, its packages, or its release assets public, and does not embed credentials or private GitHub asset paths in client updater configuration. A published installer or feed asset is not evidence of an in-app upgrade.
