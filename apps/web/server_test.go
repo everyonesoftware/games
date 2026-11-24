@@ -111,6 +111,41 @@ func TestRoutesAndLocalHostBoundary(t *testing.T) {
 	}
 }
 
+func TestConfiguredTailnetHost(t *testing.T) {
+	const hostname = "games.example-tailnet.ts.net"
+	t.Setenv("GAMES_ALLOWED_HOST", hostname)
+	h := application(t.TempDir())
+	for _, tc := range []struct {
+		path, host, body string
+		status           int
+	}{
+		{"/", hostname, "<title>Games</title>", 200},
+		{"/api/v1/library", "GAMES.EXAMPLE-TAILNET.TS.NET:8443", `{"games":[]}`, 200},
+		{"/healthz", "127.0.0.1:8080", `{"status":"ok"}`, 200},
+		{"/api/v1/library", "other.example-tailnet.ts.net", "Local Games access only", 403},
+		{"/", hostname + ".example.org", "Local Games access only", 403},
+	} {
+		t.Run(tc.path+tc.host, func(t *testing.T) {
+			r := httptest.NewRequest("GET", tc.path, nil)
+			r.Host = tc.host
+			r.Header.Set("X-Forwarded-Host", hostname)
+			w := httptest.NewRecorder()
+			h.ServeHTTP(w, r)
+			if w.Code != tc.status || !strings.Contains(w.Body.String(), tc.body) {
+				t.Fatalf("got %d %q, want %d containing %q", w.Code, w.Body, tc.status, tc.body)
+			}
+		})
+	}
+}
+
+func TestTailnetHostRequiresExplicitConfiguration(t *testing.T) {
+	t.Setenv("GAMES_ALLOWED_HOST", "")
+	r := request(application(t.TempDir()), "GET", "/", "games.example-tailnet.ts.net")
+	if r.Code != 403 {
+		t.Fatalf("got %d, want 403", r.Code)
+	}
+}
+
 func request(h http.Handler, method, path, host string) *httptest.ResponseRecorder {
 	r := httptest.NewRequest(method, path, nil)
 	r.Host = host

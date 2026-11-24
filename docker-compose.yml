@@ -3,6 +3,8 @@ services:
     image: ${GAMES_IMAGE:-games:0.1.0}
     build: .
     pull_policy: build
+    environment:
+      GAMES_ALLOWED_HOST: "${GAMES_ALLOWED_HOST:-}"
     ports:
       - "127.0.0.1:${GAMES_PORT:-8080}:8080"
     volumes:

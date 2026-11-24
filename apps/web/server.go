@@ -101,7 +101,7 @@ func catalog(dir string) ([]game, error) {
 	return games, nil
 }
 
-func localHost(host string) bool {
+func allowedHost(host, configuredHost string) bool {
 	if h, _, err := net.SplitHostPort(host); err == nil {
 		host = h
 	}
@@ -109,7 +109,7 @@ func localHost(host string) bool {
 	case "localhost", "127.0.0.1", "[::1]", "::1":
 		return true
 	}
-	return false
+	return configuredHost != "" && strings.EqualFold(host, configuredHost)
 }
 
 func sendJSON(w http.ResponseWriter, status int, value any) {
@@ -119,6 +119,7 @@ func sendJSON(w http.ResponseWriter, status int, value any) {
 }
 
 func application(dir string) http.Handler {
+	configuredHost := strings.TrimSpace(os.Getenv("GAMES_ALLOWED_HOST"))
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/v1/library", func(w http.ResponseWriter, _ *http.Request) {
 		games, err := catalog(dir)
@@ -161,7 +162,7 @@ func application(dir string) http.Handler {
 		w.Header().Set("Cache-Control", "no-store")
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.Header().Set("Content-Security-Policy", "default-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'")
-		if !localHost(r.Host) {
+		if !allowedHost(r.Host, configuredHost) {
 			http.Error(w, "Local Games access only", http.StatusForbidden)
 			return
 		}

@@ -24,6 +24,10 @@ docker compose --env-file .env.example up --build
 
 Open `http://127.0.0.1:8080`. The example binds to loopback and mounts the library read-only. Use Docker Engine 28+ or an independently verified firewall boundary with older versions. Keep the Compose project's default network free of untrusted peers. This development service does not authenticate readers; do not expose it publicly. Native clients require an operator-controlled, device-trusted private HTTPS endpoint.
 
+For private Tailscale access, keep Games bound to loopback and point Tailscale Serve at that listener. Set `GAMES_ALLOWED_HOST` in your Compose env file (or in the standalone server's environment) to the exact hostname from the Tailscale URL, without its scheme, port, or path. Rebuild and recreate the Compose service with your env file, then open the HTTPS URL from a device authorized by your tailnet policy. The hostname setting does not authenticate readers; use Serve, not public Funnel.
+
+If you use a custom Compose stack with a Tailscale sidecar sharing the Games network namespace, set `GAMES_ALLOWED_HOST` under the **Games** service's `environment` and use an image built from a version that supports it. Start Games with `-listen 127.0.0.1:8080 -library /library`, point Serve at `http://127.0.0.1:8080`, and omit host `ports` mappings for Games.
+
 To run without Docker:
 
 ```sh
