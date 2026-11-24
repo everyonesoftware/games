@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Games</title>
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/styles.css">
+  <script type="module" src="/app.js"></script>
+</head>
+<body>
+  <div class="shell">
+    <aside class="rail">
+      <div class="brand"><span class="mark" aria-hidden="true">g</span>games<span class="brand-dot">.</span></div>
+      <p class="rail-label">Games Server</p>
+      <nav aria-label="Main navigation">
+        <a href="#library" aria-current="page">Library</a>
+        <a href="#settings">Settings</a>
+      </nav>
+    </aside>
+    <main>
+      <section id="library" aria-labelledby="library-title">
+        <p class="eyebrow">YOUR COLLECTION</p>
+        <header class="heading"><h1 id="library-title" tabindex="-1">Library</h1><button id="refresh" type="button" disabled>Refresh library</button></header>
+        <div class="filters">
+          <label for="search">Search games<input id="search" type="search" placeholder="Search by title" disabled></label>
+          <div><label for="platform">Platform</label><select id="platform" disabled><option value="">All platforms</option><option value="snes">SNES</option><option value="psx">PlayStation</option><option value="gba">Game Boy Advance</option></select></div>
+        </div>
+        <p id="library-status" class="status" role="status">Loading library…</p>
+        <ul id="games" class="games" aria-label="Games" hidden></ul>
+      </section>
+      <section id="settings" aria-labelledby="settings-title" hidden>
+        <p class="eyebrow">GAMES SERVER</p>
+        <h1 id="settings-title" tabindex="-1">Settings</h1>
+        <div class="panel">
+          <div class="heading"><h2>Current Version: <span id="version">Checking…</span></h2><button id="check" type="button" disabled>Check for updates</button></div>
+          <p id="update-status" class="muted" role="status">No release channel is configured.</p>
+        </div>
+      </section>
+      <noscript><p class="panel">Games needs JavaScript to load your server library.</p></noscript>
+    </main>
+  </div>
+</body>
+</html>

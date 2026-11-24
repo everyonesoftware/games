@@ -1,0 +1,81 @@
+<Grid xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+      xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" RequestedTheme="Dark">
+  <Grid.Resources>
+    <ResourceDictionary>
+      <ResourceDictionary.ThemeDictionaries>
+        <ResourceDictionary x:Key="Default">
+          <SolidColorBrush x:Key="CanvasBrush" Color="#17191F"/>
+          <SolidColorBrush x:Key="RailBrush" Color="#22252E"/>
+          <SolidColorBrush x:Key="CardBrush" Color="#252832"/>
+          <SolidColorBrush x:Key="GamesAccentBrush" Color="#C6E387"/>
+        </ResourceDictionary>
+        <ResourceDictionary x:Key="HighContrast">
+          <SolidColorBrush x:Key="CanvasBrush" Color="{ThemeResource SystemColorWindowColor}"/>
+          <SolidColorBrush x:Key="RailBrush" Color="{ThemeResource SystemColorWindowColor}"/>
+          <SolidColorBrush x:Key="CardBrush" Color="{ThemeResource SystemColorWindowColor}"/>
+          <SolidColorBrush x:Key="GamesAccentBrush" Color="{ThemeResource SystemColorWindowTextColor}"/>
+        </ResourceDictionary>
+      </ResourceDictionary.ThemeDictionaries>
+      <DataTemplate x:Key="GameRow">
+        <TextBlock Text="{Binding}" Margin="0,8" TextWrapping="Wrap"/>
+      </DataTemplate>
+    </ResourceDictionary>
+  </Grid.Resources>
+  <Grid.RowDefinitions><RowDefinition Height="40"/><RowDefinition Height="*"/></Grid.RowDefinitions>
+  <Border Grid.RowSpan="2" Background="{ThemeResource CanvasBrush}" IsHitTestVisible="False"/>
+  <Border x:Name="TitleBar" Background="{ThemeResource RailBrush}" Padding="16,0,148,0">
+    <StackPanel Orientation="Horizontal" Spacing="10" VerticalAlignment="Center" IsHitTestVisible="False">
+      <FontIcon Glyph="&#xE7FC;" FontSize="17" Foreground="{ThemeResource GamesAccentBrush}" AutomationProperties.AccessibilityView="Raw"/>
+      <TextBlock Text="Games" VerticalAlignment="Center" FontWeight="SemiBold"/>
+    </StackPanel>
+  </Border>
+  <Grid Grid.Row="1">
+    <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+    <Grid Padding="12,16" Background="{ThemeResource RailBrush}" RowSpacing="8">
+      <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+      <ToggleButton x:Name="LibraryNav" AutomationProperties.Name="Library" IsChecked="True" Padding="12,8" HorizontalAlignment="Stretch" HorizontalContentAlignment="Left">
+        <StackPanel Orientation="Horizontal" Spacing="9"><SymbolIcon Symbol="ViewAll"/><TextBlock Text="Library" VerticalAlignment="Center"/></StackPanel>
+      </ToggleButton>
+      <ToggleButton x:Name="SettingsNav" Grid.Row="2" AutomationProperties.Name="Settings" Padding="12,8" HorizontalAlignment="Stretch" HorizontalContentAlignment="Left">
+        <StackPanel Orientation="Horizontal" Spacing="9"><SymbolIcon Symbol="Setting"/><TextBlock Text="Settings" VerticalAlignment="Center"/></StackPanel>
+      </ToggleButton>
+    </Grid>
+    <Grid x:Name="LibraryPage" Grid.Column="1" Padding="24,18,24,18" RowSpacing="12">
+      <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions>
+      <Grid ColumnSpacing="12">
+        <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+        <TextBlock Text="Library" FontSize="32" FontWeight="SemiBold" AutomationProperties.HeadingLevel="Level1"/>
+        <Button Grid.Column="1" x:Name="RefreshLibrary" Content="Refresh" VerticalAlignment="Center" IsEnabled="False"/>
+      </Grid>
+      <StackPanel Grid.Row="1" Spacing="8">
+        <TextBox x:Name="Search" PlaceholderText="Search games" AutomationProperties.Name="Search games" MaxLength="256"/>
+        <TextBlock x:Name="LibraryStatus" Text="Set a Games Server address in Settings to load your library." TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite"/>
+        <ProgressBar x:Name="LibraryProgress" IsIndeterminate="True" Visibility="Collapsed"/>
+      </StackPanel>
+      <ListView Grid.Row="2" x:Name="GamesList" SelectionMode="None" ItemTemplate="{StaticResource GameRow}" AutomationProperties.Name="Games library" Padding="0,0,12,0"/>
+    </Grid>
+    <ScrollViewer Grid.Column="1" x:Name="SettingsPage" Visibility="Collapsed" HorizontalScrollMode="Disabled" VerticalScrollBarVisibility="Auto">
+      <StackPanel Margin="24,18,24,24" Spacing="14" MaxWidth="700" HorizontalAlignment="Stretch">
+        <TextBlock Text="Settings" FontSize="32" FontWeight="SemiBold" AutomationProperties.HeadingLevel="Level1"/>
+        <Border Background="{ThemeResource CardBrush}" Padding="16" CornerRadius="10">
+          <StackPanel Spacing="10">
+            <TextBlock Text="Games Server" FontSize="19" FontWeight="SemiBold" AutomationProperties.HeadingLevel="Level2"/>
+            <TextBox x:Name="ServerAddress" Header="HTTPS server address" PlaceholderText="https://games.example" MaxLength="2048"/>
+            <Button x:Name="ConnectServer" Content="Load library"/>
+            <TextBlock x:Name="ServerStatus" Text="No server connected." TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite"/>
+          </StackPanel>
+        </Border>
+        <Border Background="{ThemeResource CardBrush}" Padding="16" CornerRadius="10">
+          <StackPanel Spacing="10">
+            <TextBlock x:Name="InstalledVersion" Text="Current Version" FontSize="19" FontWeight="SemiBold" AutomationProperties.HeadingLevel="Level2"/>
+            <Button x:Name="CheckUpdates" Content="Check for updates" IsEnabled="False"/>
+            <TextBlock x:Name="UpdateStatus" Text="Updates unavailable for this build." TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite"/>
+            <ProgressBar x:Name="UpdateProgress" Visibility="Collapsed"/>
+            <Button x:Name="DownloadUpdate" Content="Download update" Visibility="Collapsed"/>
+            <Button x:Name="RestartUpdate" Content="Restart and install" Visibility="Collapsed"/>
+          </StackPanel>
+        </Border>
+      </StackPanel>
+    </ScrollViewer>
+  </Grid>
+</Grid>

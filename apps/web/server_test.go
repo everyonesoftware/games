@@ -1,0 +1,120 @@
+package main
+
+import (
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func TestLibrary(t *testing.T) {
+	dir := t.TempDir()
+	h := application(dir)
+	read := func() []map[string]string {
+		t.Helper()
+		r := request(h, "GET", "/api/v1/library", "localhost:8080")
+		var result struct{ Games []map[string]string }
+		if r.Code != 200 || r.Header().Get("Content-Type") != "application/json" || r.Header().Get("Cache-Control") != "no-store" || json.Unmarshal(r.Body.Bytes(), &result) != nil || result.Games == nil {
+			t.Fatalf("invalid library response: %d %q", r.Code, r.Body)
+		}
+		return result.Games
+	}
+	if games := read(); len(games) != 0 {
+		t.Fatalf("new library has games: %v", games)
+	}
+	for _, name := range []string{"A_Lantern.SFC", "B Disc.chd", "C & Clover.gba", "B Disc.bin", "README.txt"} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte("private fixture bytes"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Symlink(filepath.Join(dir, "A_Lantern.SFC"), filepath.Join(dir, "D Link.sfc")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(dir, "E Directory.gba"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	got := read()
+	if len(got) != 3 {
+		t.Fatalf("wrong index: %v", got)
+	}
+	again := read()
+	for i, title := range []string{"A Lantern", "B Disc", "C & Clover"} {
+		g := got[i]
+		if len(g) != 3 || g["title"] != title || g["platform"] != []string{"snes", "psx", "gba"}[i] || g["id"] == "" || strings.Contains(g["id"], title) || g["id"] != again[i]["id"] {
+			t.Fatalf("wrong record %v", g)
+		}
+	}
+}
+
+func TestCatalogOutsideNativeBoundsFailsRatherThanTruncating(t *testing.T) {
+	dir := t.TempDir()
+	for i := 0; i < 2001; i++ {
+		if err := os.WriteFile(filepath.Join(dir, fmt.Sprintf("game-%04d.sfc", i)), nil, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	r := request(application(dir), "GET", "/api/v1/library", "localhost")
+	if r.Code != 503 {
+		t.Fatalf("expected 503 for an oversized catalog, got %d", r.Code)
+	}
+}
+
+func TestCatalogNormalizesTitleForNativeClients(t *testing.T) {
+	dir := t.TempDir()
+	name := strings.Repeat("a", 241) + "\x01.sfc"
+	if err := os.WriteFile(filepath.Join(dir, name), nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	games, err := catalog(dir)
+	if err != nil || len(games) != 1 || games[0].Title != strings.Repeat("a", 240) {
+		t.Fatalf("invalid catalog title: %#v, %v", games, err)
+	}
+}
+
+func TestUnavailableLibraryIsNotEmpty(t *testing.T) {
+	h := application(filepath.Join(t.TempDir(), "missing"))
+	r := request(h, "GET", "/api/v1/library", "127.0.0.1:8080")
+	if r.Code != 503 || !strings.Contains(r.Body.String(), `"library_unavailable"`) || strings.Contains(r.Body.String(), "missing") {
+		t.Fatalf("wrong error response: %d %s", r.Code, r.Body)
+	}
+}
+
+func TestRoutesAndLocalHostBoundary(t *testing.T) {
+	h := application(t.TempDir())
+	for _, tc := range []struct {
+		method, path, host string
+		status             int
+		body               string
+	}{
+		{"GET", "/api/v1/version", "127.0.0.1:8080", 200, `{"version":"0.1.0"}`},
+		{"GET", "/healthz", "127.0.0.1:8080", 200, `{"status":"ok"}`},
+		{"GET", "/", "[::1]:8080", 200, "<title>Games</title>"},
+		{"GET", "/app.js", "localhost:8080", 200, "/api/v1/library"},
+		{"GET", "/styles.css", "localhost:8080", 200, "color-scheme"},
+		{"GET", "/some-secret.sfc", "localhost:8080", 404, ""},
+		{"POST", "/api/v1/library", "localhost:8080", 405, ""},
+		{"GET", "/api/v1/library", "private.evil.test:8080", 403, ""},
+	} {
+		t.Run(tc.method+tc.path+tc.host, func(t *testing.T) {
+			r := request(h, tc.method, tc.path, tc.host)
+			if r.Code != tc.status || !strings.Contains(r.Body.String(), tc.body) {
+				t.Fatalf("got %d %q", r.Code, r.Body.String())
+			}
+			if r.Header().Get("X-Content-Type-Options") != "nosniff" || r.Header().Get("Content-Security-Policy") == "" || r.Header().Get("Access-Control-Allow-Origin") != "" {
+				t.Fatalf("wrong response headers: %v", r.Header())
+			}
+		})
+	}
+}
+
+func request(h http.Handler, method, path, host string) *httptest.ResponseRecorder {
+	r := httptest.NewRequest(method, path, nil)
+	r.Host = host
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, r)
+	return w
+}

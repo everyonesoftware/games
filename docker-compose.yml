@@ -1,0 +1,23 @@
+services:
+  games:
+    image: games:0.1.0
+    build:
+      context: .
+    pull_policy: build
+    ports:
+      - "127.0.0.1:${GAMES_PORT:-8080}:8080"
+    volumes:
+      - type: bind
+        source: ${GAMES_LIBRARY_DIR:-./library}
+        target: /library
+        read_only: true
+        bind:
+          create_host_path: false
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    networks: [games-local]
+
+networks:
+  games-local:
+    driver: bridge

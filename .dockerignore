@@ -1,0 +1,7 @@
+**
+!apps/
+!apps/web/
+!apps/web/go.mod
+!apps/web/server.go
+!apps/web/static/
+!apps/web/static/**

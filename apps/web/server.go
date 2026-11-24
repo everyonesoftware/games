@@ -1,0 +1,193 @@
+package main
+
+import (
+	"crypto/sha256"
+	"embed"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"flag"
+	"io"
+	"log"
+	"net"
+	"net/http"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"time"
+	"unicode"
+	"unicode/utf8"
+)
+
+const version = "0.1.0"
+const maxLibraryEntries = 10000
+const maxGames = 2000
+const maxCatalogBytes = 1 << 20
+
+//go:embed static/*
+var assets embed.FS
+
+type game struct {
+	ID       string `json:"id"`
+	Title    string `json:"title"`
+	Platform string `json:"platform"`
+}
+
+var platforms = map[string]string{".sfc": "snes", ".smc": "snes", ".cue": "psx", ".chd": "psx", ".pbp": "psx", ".gba": "gba"}
+
+func catalog(dir string) ([]game, error) {
+	f, err := os.Open(dir)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	entries, err := f.ReadDir(maxLibraryEntries + 1)
+	if err != nil && !errors.Is(err, io.EOF) {
+		return nil, err
+	}
+	if len(entries) > maxLibraryEntries {
+		return nil, errors.New("library entry limit exceeded")
+	}
+	sort.Slice(entries, func(i, j int) bool { return entries[i].Name() < entries[j].Name() })
+	games := make([]game, 0)
+	for _, e := range entries {
+		name := e.Name()
+		if !e.Type().IsRegular() || strings.HasPrefix(name, ".") || !utf8.ValidString(name) {
+			continue
+		}
+		ext := filepath.Ext(name)
+		platform := platforms[strings.ToLower(ext)]
+		if platform == "" {
+			continue
+		}
+		info, err := e.Info()
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		if !info.Mode().IsRegular() {
+			continue
+		}
+		title := strings.TrimSpace(strings.Map(func(r rune) rune {
+			if r == '_' || unicode.IsControl(r) {
+				return ' '
+			}
+			return r
+		}, strings.TrimSuffix(name, ext)))
+		title = strings.Join(strings.Fields(title), " ")
+		units := 0
+		for i, r := range title {
+			units++
+			if r > 0xffff {
+				units++
+			}
+			if units > 240 {
+				title = strings.TrimSpace(title[:i])
+				break
+			}
+		}
+		if title == "" {
+			continue
+		}
+		if len(games) == maxGames {
+			return nil, errors.New("library game limit exceeded")
+		}
+		hash := sha256.Sum256([]byte(name))
+		games = append(games, game{hex.EncodeToString(hash[:]), title, platform})
+	}
+	return games, nil
+}
+
+func localHost(host string) bool {
+	if h, _, err := net.SplitHostPort(host); err == nil {
+		host = h
+	}
+	switch strings.ToLower(host) {
+	case "localhost", "127.0.0.1", "[::1]", "::1":
+		return true
+	}
+	return false
+}
+
+func sendJSON(w http.ResponseWriter, status int, value any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(value)
+}
+
+func application(dir string) http.Handler {
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /api/v1/library", func(w http.ResponseWriter, _ *http.Request) {
+		games, err := catalog(dir)
+		if err != nil {
+			sendJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "library_unavailable"})
+			return
+		}
+		body, err := json.Marshal(struct {
+			Games []game `json:"games"`
+		}{games})
+		if err != nil || len(body) > maxCatalogBytes {
+			sendJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "library_unavailable"})
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write(body)
+	})
+	mux.HandleFunc("GET /api/v1/version", func(w http.ResponseWriter, _ *http.Request) {
+		sendJSON(w, http.StatusOK, map[string]string{"version": version})
+	})
+	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
+		sendJSON(w, http.StatusOK, map[string]string{"status": "ok"})
+	})
+	for path, asset := range map[string][2]string{
+		"/{$}":         {"index.html", "text/html; charset=utf-8"},
+		"/app.js":      {"app.js", "text/javascript; charset=utf-8"},
+		"/styles.css":  {"styles.css", "text/css; charset=utf-8"},
+		"/favicon.svg": {"favicon.svg", "image/svg+xml"},
+	} {
+		body, err := assets.ReadFile("static/" + asset[0])
+		if err != nil {
+			panic(err)
+		}
+		mux.HandleFunc("GET "+path, func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Type", asset[1])
+			_, _ = w.Write(body)
+		})
+	}
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-store")
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		w.Header().Set("Content-Security-Policy", "default-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'")
+		if !localHost(r.Host) {
+			http.Error(w, "Local Games access only", http.StatusForbidden)
+			return
+		}
+		mux.ServeHTTP(w, r)
+	})
+}
+
+func main() {
+	addr := flag.String("listen", "127.0.0.1:8080", "HTTP listen address")
+	dir := flag.String("library", "./library", "read-only library directory")
+	health := flag.Bool("healthcheck", false, "check the Docker container's loopback listener")
+	flag.Parse()
+	if *health {
+		// Do not consult proxy environment variables for an in-container probe.
+		client := http.Client{Transport: &http.Transport{}, Timeout: 2 * time.Second}
+		r, err := client.Get("http://127.0.0.1:8080/healthz")
+		if err != nil {
+			log.Fatal(err)
+		}
+		defer r.Body.Close()
+		if r.StatusCode != http.StatusOK {
+			log.Fatalf("unhealthy: %s", r.Status)
+		}
+		return
+	}
+	server := http.Server{Addr: *addr, Handler: application(*dir), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 10 * time.Second, WriteTimeout: 15 * time.Second, IdleTimeout: 30 * time.Second}
+	log.Printf("Games %s listening on %s", version, *addr)
+	log.Fatal(server.ListenAndServe())
+}

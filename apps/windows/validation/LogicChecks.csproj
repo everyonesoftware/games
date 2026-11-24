@@ -1,0 +1,13 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <OutputType>Exe</OutputType>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../Games.Core/Games.Core.csproj" />
+    <None Include="../Games.App/Shell.xaml" Link="Shell.xaml" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="../Games.App/MainWindow.cs" Link="MainWindow.cs.txt" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+</Project>
