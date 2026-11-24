@@ -152,7 +152,7 @@ jobs:
           COUNT: ${{ needs.validate.outputs.count }}
         run: |
           set -euo pipefail
-          sdkmanager 'platforms;android-36' 'build-tools;36.0.0'
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'platforms;android-36' 'build-tools;36.0.0'
           bash gradlew ":app:test${FLAVOR}DebugUnitTest" ":app:assemble${FLAVOR}Debug" ":app:assemble${FLAVOR}DebugAndroidTest" ":app:lint${FLAVOR}Debug" "-PgamesCommitCount=$COUNT" --console=plain --max-workers=2
       - name: Stage the production-signed APK
         id: signing
