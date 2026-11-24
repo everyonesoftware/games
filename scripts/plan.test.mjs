@@ -96,6 +96,7 @@ for (const [path, selected] of [
   ['README.md', []],
   ['scripts/plan.mjs', []],
   ['scripts/plan.test.mjs', []],
+  ['scripts/workflow.test.mjs', []],
   ['scripts/registry.sh', []],
   ['scripts/native-release.mjs', []],
   ['scripts/native-release.test.mjs', []],

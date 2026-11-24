@@ -9,7 +9,8 @@ const webInputs = new Set(['Dockerfile', '.dockerignore', 'docker-compose.yml', 
 const controlFiles = new Set([
   'AGENTS.md', 'README.md', '.gitignore', 'scripts/plan.mjs', 'scripts/plan.test.mjs', 'scripts/registry.sh',
   'scripts/native-release.mjs', 'scripts/native-release.test.mjs', 'scripts/current-downloads.sh',
-  'scripts/render-downloads.mjs', 'scripts/render-downloads.test.mjs', '.github/workflows/ci.yml',
+  'scripts/render-downloads.mjs', 'scripts/render-downloads.test.mjs', 'scripts/workflow.test.mjs',
+  '.github/workflows/ci.yml',
 ]);
 const git = (...args) => execFileSync('git', ['--no-replace-objects', ...args], {encoding: 'utf8'});
 
