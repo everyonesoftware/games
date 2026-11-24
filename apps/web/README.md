@@ -29,7 +29,7 @@ docker compose --env-file .env.example config -q
 docker compose --env-file .env.example up -d --no-build --pull never
 ```
 
-Compose binds to loopback and mounts the library read-only in both modes. The library is not authenticated; keep the dedicated Docker network free of untrusted peers and use Docker Engine 28+ or an independently verified firewall boundary with older versions.
+Compose binds to loopback and mounts the library read-only in both modes. The library is not authenticated; keep the Compose project's default network free of untrusted peers and use Docker Engine 28+ or an independently verified firewall boundary with older versions.
 
 ## Release staging and smoke checks
 

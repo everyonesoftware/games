@@ -22,7 +22,7 @@ mkdir -p library
 docker compose --env-file .env.example up --build
 ```
 
-Open `http://127.0.0.1:8080`. The example binds to loopback and mounts the library read-only. Use Docker Engine 28+ or an independently verified firewall boundary with older versions. Keep the dedicated Docker network free of untrusted peers. This development service does not authenticate readers; do not expose it publicly. Native clients require an operator-controlled, device-trusted private HTTPS endpoint.
+Open `http://127.0.0.1:8080`. The example binds to loopback and mounts the library read-only. Use Docker Engine 28+ or an independently verified firewall boundary with older versions. Keep the Compose project's default network free of untrusted peers. This development service does not authenticate readers; do not expose it publicly. Native clients require an operator-controlled, device-trusted private HTTPS endpoint.
 
 To run without Docker:
 
