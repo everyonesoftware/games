@@ -1,8 +1,8 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128" color="#39271e">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128" color="#17241b">
   <title>Games — Gamepad</title>
-  <rect x="1" y="1" width="126" height="126" rx="29" fill="#f1c38a" stroke="#39271e" stroke-opacity=".20" stroke-width="2"/>
+  <rect x="1" y="1" width="126" height="126" rx="29" fill="#c5e7ad" stroke="currentColor" stroke-opacity=".20" stroke-width="2"/>
   <path fill="currentColor" d="M44 38h40c13 0 20 9 23 20l6 22c3 14-9 22-19 14L79 82H49L34 94c-10 8-22 0-19-14l6-22c3-11 10-20 23-20Z"/>
-  <path d="M41 49v23M29.5 60.5h23" fill="none" stroke="#f1c38a" stroke-width="7" stroke-linecap="round"/>
-  <circle cx="86" cy="53" r="5" fill="#f1c38a"/>
-  <circle cx="96" cy="64" r="5" fill="#f1c38a"/>
+  <path d="M41 49v23M29.5 60.5h23" fill="none" stroke="#c5e7ad" stroke-width="7" stroke-linecap="round"/>
+  <circle cx="86" cy="53" r="5" fill="#c5e7ad"/>
+  <circle cx="96" cy="64" r="5" fill="#c5e7ad"/>
 </svg>
