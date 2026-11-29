@@ -3,8 +3,6 @@ const detected = new Map([['sfc', 'snes'], ['smc', 'snes'], ['chd', 'psx'], ['pb
 const generic = new Set(['bin', 'rom']);
 const discSuffix = /^(.+?)\s*\((?:disc|disk)\s+([0-9]+)\)$/i;
 const errors = new Map([
-  ['uploads_disabled', 'Uploads are disabled on this server.'],
-  ['wrong_upload_key', 'The upload key was rejected.'],
   ['origin_not_allowed', 'Open Games Server directly over private HTTPS or on localhost.'],
   ['upload_limit', 'The selection exceeds the server’s upload limits.'],
   ['invalid_batch', 'The server rejected this batch. Check the files and try again.'],
@@ -54,32 +52,25 @@ function reviewRows(files, maxFileBytes) {
   return rows;
 }
 
-export function setupUpload({ $, platforms, getJSON, onImported }) {
+export function setupUpload({ $, platforms, getJSON, getAccount, workspaceSession, activeSession, unauthorized, banner, onImported }) {
   const fileInput = $('upload-files');
   const pick = $('pick-files');
   const drop = $('upload-drop');
   const review = $('upload-review');
   const reviewTitle = $('review-title');
-  const key = $('upload-key');
   const summary = $('upload-summary');
   const submit = $('upload-submit');
   const progress = $('upload-progress');
   const progressText = $('upload-progress-text');
   const result = $('upload-result');
-  const noticeBox = $('upload-notice');
-  const noticeText = $('upload-notice-text');
-  const closeNotice = $('dismiss-upload-notice');
-  let limits, checking = false, busy = false, rows = [];
-  const visible = () => !$('add-games').hidden;
+  let limits, draftContext, checking = false, busy = false, rows = [];
+  let transfer, generation = 0, availabilityIssue = '';
+  const visible = () => Boolean(workspaceSession()) && !$('add-games').hidden;
   const focus = (node) => { if (visible()) node.focus(); };
-  const notice = (message = '') => {
-    noticeBox.hidden = !message;
-    noticeText.textContent = message;
-  };
-  closeNotice.addEventListener('click', () => {
-    notice();
-    focus(!result.hidden ? $('upload-result-title') : !review.hidden && !key.disabled ? key : !pick.disabled && !drop.hidden ? pick : $('add-games-title'));
-  });
+  const notice = banner('upload-notice-text', () => !result.hidden ? $('upload-result-title') :
+    !review.hidden ? reviewTitle : !pick.disabled && !drop.hidden ? pick : $('add-games-title'));
+  const denied = 'Your account does not have upload permission. Ask an administrator to grant access.';
+  const disabled = 'Uploads are disabled on this server. Ask the server operator to configure upload storage.';
 
   const selected = () => rows.filter((row) => row.include && row.platform && !row.issue);
   function updateSummary() {
@@ -89,7 +80,7 @@ export function setupUpload({ $, platforms, getJSON, onImported }) {
     const tooLarge = files.length > limits.maxFiles || bytes > limits.maxBytes;
     summary.textContent = `${plural(games.length, 'game')} selected · ${sizeLabel(bytes)}${tooLarge ? ' · Deselect games to fit the batch limit.' : ''}`;
     submit.textContent = `Upload ${plural(games.length, 'game')}`;
-    submit.disabled = busy || !games.length || tooLarge || !key.value.trim();
+    submit.disabled = checking || busy || !games.length || tooLarge;
   }
 
   function renderReview() {
@@ -139,13 +130,13 @@ export function setupUpload({ $, platforms, getJSON, onImported }) {
   }
 
   function choose(files) {
-    if (busy || !limits?.enabled || !files.length) return;
+    // A native file picker can return just as its window regains focus.
+    if (!activeSession(draftContext) || $('add-games').hidden || checking || busy || !limits || !files.length) return;
     if (files.length > limits.maxFiles) {
       const clearedDraft = rows.length > 0;
       rows = [];
-      key.value = '';
       renderReview();
-      notice(`${clearedDraft ? 'The previous selection was cleared. ' : ''}Choose at most ${limits.maxFiles} files per batch.`);
+      notice(`${clearedDraft ? 'The previous selection was cleared. ' : ''}Choose at most ${limits.maxFiles} files per batch.`, true);
       return;
     }
     notice();
@@ -163,8 +154,8 @@ export function setupUpload({ $, platforms, getJSON, onImported }) {
   drop.addEventListener('dragover', (event) => {
     if (!event.dataTransfer.types.includes('Files')) return;
     event.preventDefault();
-    event.dataTransfer.dropEffect = busy || !limits?.enabled ? 'none' : 'copy';
-    if (!busy && limits?.enabled) drop.dataset.active = 'true';
+    event.dataTransfer.dropEffect = checking || busy || !limits ? 'none' : 'copy';
+    if (!checking && !busy && limits) drop.dataset.active = 'true';
   });
   drop.addEventListener('dragleave', (event) => {
     if (!drop.contains(event.relatedTarget)) delete drop.dataset.active;
@@ -174,17 +165,16 @@ export function setupUpload({ $, platforms, getJSON, onImported }) {
     delete drop.dataset.active;
     choose(Array.from(event.dataTransfer.files));
   });
-  key.addEventListener('input', () => { if (limits?.enabled) updateSummary(); });
-
-  function post(body, secret) {
+  function post(body, context) {
     return new Promise((resolve, reject) => {
-      const xhr = new XMLHttpRequest();
+      const xhr = transfer = new XMLHttpRequest();
       xhr.open('POST', endpoint);
-      xhr.setRequestHeader('Authorization', `Bearer ${secret}`);
+      xhr.setRequestHeader('X-Games-Request', '1');
+      xhr.setRequestHeader('X-Games-Session', context.id);
       xhr.responseType = 'json';
       xhr.timeout = 21 * 60 * 1000;
       xhr.upload.addEventListener('progress', (event) => {
-        if (!event.lengthComputable) return;
+        if (transfer !== xhr || !event.lengthComputable) return;
         progress.value = event.loaded / event.total;
         progressText.textContent = event.loaded === event.total ? 'Finishing import…' : `Uploading… ${Math.floor(progress.value * 100)}%`;
       });
@@ -195,15 +185,15 @@ export function setupUpload({ $, platforms, getJSON, onImported }) {
   }
 
   submit.addEventListener('click', async () => {
-    if (busy || submit.disabled) return;
+    const context = workspaceSession();
+    if (!context || context !== draftContext || $('add-games').hidden || checking || busy || !limits || submit.disabled) return;
+    const current = generation;
     busy = true;
     notice();
     const games = selected();
     const payload = new FormData();
     payload.append('manifest', JSON.stringify({games: games.map(({title, platform, files}) => ({title, platform, files: files.map((file) => file.name)}))}));
     for (const row of games) for (const file of row.files) payload.append('file', file);
-    const secret = key.value.trim();
-    key.value = '';
     $('upload-controls').disabled = pick.disabled = true;
     submit.disabled = true;
     $('upload-transfer').hidden = false;
@@ -211,9 +201,13 @@ export function setupUpload({ $, platforms, getJSON, onImported }) {
     progressText.textContent = 'Uploading…';
     focus(progressText);
     try {
-      const {status, data} = await post(payload, secret);
+      const {status, data} = await post(payload, context);
+      if (current !== generation || !activeSession(context) || unauthorized(context, status)) return;
       if (status !== 200 && status !== 201) {
-        notice(errors.get(data?.error) ?? uncertain);
+        if (data?.error === 'upload_forbidden' || data?.error === 'uploads_disabled') {
+          unavailable(data.error === 'upload_forbidden' ? denied : disabled);
+          focus($('add-games-title'));
+        } else notice(errors.get(data?.error) ?? uncertain, true);
         return;
       }
       if (!Array.isArray(data?.added) || !Number.isSafeInteger(data.skipped) || data.skipped < 0 || data.added.length + data.skipped !== games.length ||
@@ -230,42 +224,81 @@ export function setupUpload({ $, platforms, getJSON, onImported }) {
       focus($('upload-result-title'));
       onImported();
     } catch {
-      notice(uncertain);
+      if (current === generation) notice(uncertain, true);
     } finally {
-      busy = false;
-      $('upload-controls').disabled = pick.disabled = false;
-      $('upload-transfer').hidden = true;
-      if (!review.hidden) { updateSummary(); focus(key); }
+      if (current === generation) {
+        transfer = undefined;
+        busy = false;
+        $('upload-controls').disabled = pick.disabled = false;
+        $('upload-transfer').hidden = true;
+        if (!review.hidden) { updateSummary(); focus(submit.disabled ? reviewTitle : submit); }
+      }
     }
   });
 
-  return async function loadUpload() {
-    if (limits?.enabled || checking) return;
+  function reset() {
+    generation++;
+    availabilityIssue = '';
+    transfer?.abort();
+    transfer = limits = draftContext = undefined;
+    checking = busy = false;
+    rows = [];
+    fileInput.value = '';
+    drop.hidden = review.hidden = result.hidden = $('upload-transfer').hidden = true;
+    delete drop.dataset.active;
+    $('upload-controls').disabled = pick.disabled = false;
+    submit.disabled = true;
+    submit.textContent = 'Upload games';
+    progress.removeAttribute('value');
+    for (const id of ['upload-availability', 'upload-limits', 'upload-rows', 'upload-summary',
+      'upload-result-title', 'upload-skipped', 'upload-added', 'upload-progress-text']) $(id).replaceChildren();
+    notice();
+  }
+
+  function unavailable(message) {
+    if (availabilityIssue !== message) {
+      reset();
+      availabilityIssue = message;
+      notice(message, true);
+    }
+    $('upload-availability').textContent = '';
+  }
+
+  async function load(context) {
+    if (checking || busy || !activeSession(context)) return;
+    const current = generation;
     checking = true;
     drop.hidden = true;
     const availability = $('upload-availability');
     availability.textContent = 'Checking upload availability…';
-    availability.hidden = false;
+    if (limits) updateSummary();
     try {
-      const capability = await getJSON(endpoint);
-      if (capability?.enabled !== true) {
-        availability.textContent = 'Uploads are disabled on this server. Ask the server operator to enable bulk upload.';
-        return;
-      }
-      if (!window.isSecureContext) {
-        availability.textContent = 'Open Games Server over private HTTPS or on localhost to upload files.';
-        return;
-      }
+      const account = await getAccount(context);
+      if (current !== generation) return;
+      if (!account.canUpload) return unavailable(denied);
+      const capability = await getJSON(context, endpoint);
+      if (current !== generation) return;
+      if (capability?.enabled === false) return unavailable(disabled);
+      if (capability?.enabled !== true) throw new Error('Invalid capabilities');
+      if (!window.isSecureContext) return unavailable('Open Games Server over private HTTPS or on localhost to upload files.');
       if (![capability.maxFiles, capability.maxFileBytes, capability.maxBytes].every((value) => Number.isSafeInteger(value) && value > 0)) throw new Error('Invalid limits');
       limits = capability;
+      draftContext = context;
       $('upload-limits').textContent = `Up to ${limits.maxFiles} files · ${sizeLabel(limits.maxFileBytes)} per file · ${sizeLabel(limits.maxBytes)} per batch`;
-      availability.hidden = false;
+      if (availabilityIssue) notice();
+      availabilityIssue = '';
       availability.textContent = 'Select files to review before uploading.';
       drop.hidden = false;
     } catch {
-      availability.textContent = 'Could not check if uploads are enabled. Reopen Add games to try again.';
+      if (current !== generation) return;
+      reset();
+      notice('Could not check upload availability. Reopen Add games to try again.', true);
     } finally {
-      checking = false;
+      if (current === generation) {
+        checking = false;
+        if (limits) updateSummary();
+      }
     }
-  };
+  }
+  return {load, reset};
 }

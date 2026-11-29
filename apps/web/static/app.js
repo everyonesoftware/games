@@ -6,9 +6,71 @@ const maxCatalogBytes = 1 << 20;
 const maxGames = 2000;
 let games = null;
 let libraryGeneration = 0;
+let session;
+const sessionChanges = new BroadcastChannel('games-session-changes');
 
-async function getJSON(path, maxBytes) {
-  const response = await fetch(path, {signal: AbortSignal.timeout(8000), cache: 'no-store'});
+function banner(id, focus) {
+  const text = $(id);
+  const box = text.parentElement;
+  const show = (message = '', error = false) => {
+    text.textContent = message;
+    box.hidden = !message;
+    box.classList.toggle('error', error);
+  };
+  box.querySelector('button').addEventListener('click', () => {
+    show();
+    focus()?.focus({preventScroll: true});
+  });
+  return show;
+}
+
+const loginNotice = banner('login-notice', () => $('login-username'));
+const libraryNotice = banner('library-notice', () => $('refresh').disabled ? $('library-title') : $('refresh'));
+const versionNotice = banner('update-status', () => $('check').disabled ? $('settings-title') : $('check'));
+const accountNotice = banner('account-notice', () => $('accounts-title'));
+
+function request(path, {method = 'GET', body, context, sessionId = context?.id} = {}) {
+  const timeout = AbortSignal.timeout(8000);
+  const signal = context ? AbortSignal.any([timeout, context.controller.signal]) : timeout;
+  const headers = method === 'GET' ? {} : {'X-Games-Request': '1'};
+  if (sessionId) headers['X-Games-Session'] = sessionId;
+  if (body !== undefined) headers['Content-Type'] = 'application/json';
+  return fetch(path, {method, headers, body: JSON.stringify(body), signal, cache: 'no-store', credentials: 'same-origin', redirect: 'error'});
+}
+
+function activeSession(context) {
+  if (!context || session !== context) return false;
+  if (context.expiresAt > Date.now()) return true;
+  clearSession(true);
+  return false;
+}
+
+function workspaceSession() {
+  const context = session;
+  if (activeSession(context) && context.ready && !$('private-shell').hidden) return context;
+}
+
+function unauthorized(context, status) {
+  if (status !== 401 || !activeSession(context)) return false;
+  clearSession(true);
+  return true;
+}
+
+async function privateRequest(context, path, options) {
+  if (!activeSession(context)) throw new Error('Inactive session');
+  const response = await request(path, {...options, context});
+  unauthorized(context, response.status);
+  if (!activeSession(context)) throw new Error('Inactive session');
+  return response;
+}
+
+async function getJSON(context, path, maxBytes) {
+  const data = await readJSON(await privateRequest(context, path), maxBytes);
+  if (!activeSession(context)) throw new Error('Inactive session');
+  return data;
+}
+
+async function readJSON(response, maxBytes) {
   if (!response.ok || response.headers.get('content-type')?.split(';')[0] !== 'application/json') throw new Error('Invalid server response');
   if (maxBytes === undefined) return response.json();
   if (!response.body) throw new Error('Missing response body');
@@ -59,9 +121,10 @@ function renderGames() {
   const platform = $('platform').value;
   const filtered = games.filter((g) => (!platform || g.platform === platform) && g.title.toLowerCase().includes(query));
   const count = filtered.length;
-  $('library-status').classList.remove('error');
-  $('library-status').textContent = games.length === 0 ? 'Your library is empty. Add supported files to the server folder, then refresh.' :
-    count === 0 ? 'No games match your search and platform filters.' : `${count.toLocaleString()} ${count === 1 ? 'game' : 'games'}${count === games.length ? '' : ` of ${games.length.toLocaleString()}`}`;
+  $('library-status').hidden = !count;
+  $('library-status').textContent = count ? `${count.toLocaleString()} ${count === 1 ? 'game' : 'games'}${count === games.length ? '' : ` of ${games.length.toLocaleString()}`}` : '';
+  libraryNotice(games.length === 0 ? 'Your library is empty. Add supported files to the server folder, then refresh.' :
+    count === 0 ? 'No games match your search and platform filters.' : '');
   if (!count) return;
   list.hidden = false;
   const rows = document.createDocumentFragment();
@@ -83,50 +146,263 @@ function renderGames() {
 }
 
 async function loadLibrary() {
+  const context = session;
+  if (!context) return;
   const generation = ++libraryGeneration;
   const refresh = $('refresh');
   refresh.disabled = $('search').disabled = $('platform').disabled = true;
-  $('library-status').classList.remove('error');
+  libraryNotice();
+  $('library-status').hidden = false;
   $('library-status').textContent = 'Loading library…';
   games = null;
   renderGames();
   try {
-    const items = validateCatalog(await getJSON('/api/v1/library', maxCatalogBytes));
+    const items = validateCatalog(await getJSON(context, '/api/v1/library', maxCatalogBytes));
     if (generation !== libraryGeneration) return;
     games = items;
     renderGames();
     $('search').disabled = $('platform').disabled = false;
   } catch {
     if (generation !== libraryGeneration) return;
-    $('library-status').classList.add('error');
-    $('library-status').textContent = 'Library unavailable. Check the server folder or connection, then refresh.';
+    $('library-status').hidden = true;
+    libraryNotice('Library unavailable. Check the server folder or connection, then refresh.', true);
   } finally {
     if (generation === libraryGeneration) refresh.disabled = false;
   }
 }
 
 async function loadVersion(manual = false) {
+  const context = session;
+  if (!context || (manual && $('check').disabled)) return;
   $('check').disabled = true;
   $('version').textContent = 'Checking…';
-  if (manual) $('update-status').textContent = 'Reading the running server version…';
+  versionNotice();
   try {
-    const {version} = await getJSON('/api/v1/version');
+    const {version} = await getJSON(context, '/api/v1/version');
     if (typeof version !== 'string' || !/^\d+\.\d+\.\d+(?:[-+][\w.-]+)?$/.test(version)) throw new Error('Invalid version');
-    $('version').textContent = version;
+    if (context === session) $('version').textContent = version;
   } catch {
-    $('version').textContent = 'Unavailable';
+    if (context === session) $('version').textContent = 'Unavailable';
   } finally {
-    $('update-status').textContent = 'Update checking is unavailable. No release channel is configured.';
-    $('check').disabled = false;
+    if (context === session) {
+      versionNotice($('version').textContent === 'Unavailable' ? 'Could not read the running server version.' : 'Update checking is unavailable. No release channel is configured.');
+      $('check').disabled = false;
+    }
   }
 }
 
-const loadUpload = setupUpload({ $, platforms, getJSON, onImported: () => {
+const upload = setupUpload({ $, platforms, getJSON, getAccount: refreshAccount, unauthorized, banner,
+  workspaceSession, activeSession, onImported: () => {
   $('search').value = $('platform').value = '';
   void loadLibrary();
 } });
 
+function validateAccount(account) {
+  if (typeof account?.username !== 'string' || !/^[a-z0-9_-]{3,64}$/.test(account.username) ||
+      typeof account.admin !== 'boolean' || typeof account.canUpload !== 'boolean') throw new Error('Invalid account');
+  return account;
+}
+
+function validateSession(data) {
+  const {username, admin, canUpload} = validateAccount(data);
+  const id = data.sessionId;
+  if (typeof id !== 'string' || !/^[A-Za-z0-9_-]{43}$/.test(id) || typeof data.expiresAt !== 'string' ||
+      !/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?Z$/.test(data.expiresAt)) throw new Error('Invalid session');
+  const expiresAt = Date.parse(data.expiresAt);
+  if (!Number.isFinite(expiresAt) || expiresAt <= Date.now()) throw new Error('Invalid session');
+  return {id, expiresAt, account: {username, admin, canUpload}};
+}
+
+function verifySession(context, data) {
+  const {id, expiresAt, account} = validateSession(data);
+  if (id !== context.id || account.username !== context.account.username || account.admin !== context.account.admin) {
+    throw new Error('Session changed');
+  }
+  if (expiresAt < context.expiresAt) {
+    context.expiresAt = expiresAt;
+    scheduleExpiry(context);
+  }
+  return account;
+}
+
+async function refreshAccount(context) {
+  const data = await getJSON(context, '/api/v1/auth/session');
+  try {
+    return verifySession(context, data);
+  } catch (error) {
+    if (activeSession(context)) clearSession(true);
+    throw error;
+  }
+}
+
+let accountsBusy = false;
+function setAccountsBusy(busy) {
+  accountsBusy = busy;
+  $('create-controls').disabled = $('refresh-accounts').disabled = busy;
+  for (const control of $('account-list').querySelectorAll('input')) control.disabled = busy;
+}
+
+function renderAccounts(context, accounts) {
+  $('account-list').replaceChildren(...accounts.map((account) => {
+    const row = document.createElement('li');
+    const name = document.createElement('strong');
+    name.textContent = account.username;
+    row.append(name);
+    if (account.admin) {
+      row.append(account.canUpload ? 'Administrator · Uploads allowed' : 'Administrator');
+    } else {
+      const label = document.createElement('label');
+      label.className = 'account-option';
+      const toggle = document.createElement('input');
+      toggle.type = 'checkbox';
+      toggle.checked = account.canUpload;
+      toggle.setAttribute('aria-label', `Allow uploads for ${account.username}`);
+      toggle.addEventListener('change', () => {
+        const canUpload = toggle.checked;
+        toggle.checked = account.canUpload;
+        void manageAccounts(`/api/v1/accounts/${encodeURIComponent(account.username)}`, 'PATCH', {canUpload}, account.username, context);
+      });
+      label.append(toggle, 'Allow uploads');
+      row.append(label);
+    }
+    return row;
+  }));
+  setAccountsBusy(accountsBusy);
+}
+
+async function manageAccounts(path, method, body, username, context = session) {
+  if (!activeSession(context) || !context.account.admin || accountsBusy || (method && context !== workspaceSession())) return;
+  setAccountsBusy(true);
+  accountNotice();
+  let confirmed = '';
+  try {
+    if (method) {
+      const response = await privateRequest(context, path, {method, body});
+      if (response.status === 409) {
+        const {error} = await response.json();
+        if (!activeSession(context)) return;
+        const message = {
+          account_exists: 'That username already exists.',
+          account_update_busy: 'Another account change is in progress. Try again shortly.',
+          account_limit: 'The server has reached its account limit.',
+        };
+        if (Object.hasOwn(message, error)) {
+          accountNotice(message[error], true);
+          return;
+        }
+      }
+      if (response.status !== (method === 'POST' ? 201 : 200)) throw new Error('Account change failed');
+      const updated = validateAccount(await readJSON(response));
+      if (!activeSession(context)) return;
+      if (updated.username !== username || updated.admin || updated.canUpload !== body.canUpload) throw new Error('Unexpected account');
+      confirmed = method === 'POST' ? `Created ${username}.` : `Upload permission updated for ${username}.`;
+      if (method === 'POST') $('create-account').reset();
+    }
+    const {accounts} = await getJSON(context, '/api/v1/accounts');
+    if (context !== session) return;
+    if (!Array.isArray(accounts)) throw new Error('Invalid accounts');
+    renderAccounts(context, accounts.map(validateAccount));
+    accountNotice(confirmed);
+  } catch {
+    if (context !== session) return;
+    if (confirmed) $('account-list').replaceChildren();
+    accountNotice(confirmed ? `${confirmed} Could not refresh the account list.` : method ?
+      'Could not confirm the account change. Refresh accounts before retrying.' : 'Could not load accounts. Try refreshing the list.', true);
+  } finally {
+    if (context === session) {
+      setAccountsBusy(false);
+      if (method && !$('settings').hidden && document.activeElement === document.body) $('accounts-title').focus({preventScroll: true});
+    }
+  }
+}
+
+function clearSession(moveFocus = false) {
+  const previous = session;
+  session = undefined;
+  $('private-shell').hidden = true;
+  $('sign-in').hidden = false;
+  clearTimeout(previous?.expiryTimer);
+  previous?.controller.abort();
+  libraryGeneration++;
+  games = null;
+  renderGames();
+  $('search').value = $('platform').value = '';
+  $('refresh').disabled = $('search').disabled = $('platform').disabled = true;
+  $('library-status').textContent = '';
+  libraryNotice();
+  $('version').textContent = 'Checking…';
+  $('check').disabled = true;
+  versionNotice();
+  upload.reset();
+  $('account-list').replaceChildren();
+  $('create-account').reset();
+  $('accounts-panel').hidden = true;
+  setAccountsBusy(false);
+  accountNotice();
+  $('login-form').reset();
+  loginNotice();
+  if (moveFocus) $('sign-in-title').focus();
+}
+
+function scheduleExpiry(context) {
+  clearTimeout(context.expiryTimer);
+  // Browser timers are signed 32-bit; check the actual deadline after waking.
+  context.expiryTimer = setTimeout(() => {
+    if (activeSession(context)) scheduleExpiry(context);
+  }, Math.max(0, Math.min(2 ** 31 - 1, context.expiresAt - Date.now())));
+}
+
+function revalidateWorkspace(context, restart = false) {
+  if (!activeSession(context)) return Promise.resolve(false);
+  const previous = context.validation;
+  if (!restart && previous && !previous.done && !previous.suspended) return previous.result;
+  const shell = $('private-shell');
+  const focus = previous && !previous.done ? previous.focus : document.activeElement;
+  shell.hidden = true;
+  const check = {focus, done: false};
+  context.validation = check;
+  check.result = (async () => {
+    try {
+      const data = await readJSON(await request('/api/v1/auth/session', {context}));
+      if (!activeSession(context)) return false;
+      if (context.validation !== check) return context.validation.result;
+      verifySession(context, data);
+      if (context.ready && !document.hidden && !check.suspended) {
+        shell.hidden = false;
+        if (document.activeElement === document.body && shell.contains(focus)) focus.focus({preventScroll: true});
+      }
+      return true;
+    } catch {
+      if (!activeSession(context)) return false;
+      if (context.validation !== check) return context.validation.result;
+      clearSession(true);
+      return false;
+    } finally {
+      check.done = true;
+      check.focus = null;
+    }
+  })();
+  return check.result;
+}
+
+async function startSession(details, moveFocus) {
+  const context = session = {...details, controller: new AbortController()};
+  scheduleExpiry(context);
+  // A concurrent login can replace the cookie before this response is read.
+  if (!await revalidateWorkspace(context) || !activeSession(context)) return;
+  context.ready = true;
+  $('login-form').reset();
+  loginNotice();
+  $('sign-in').hidden = true;
+  $('private-shell').hidden = document.hidden || context.validation.suspended || !context.validation.done;
+  $('accounts-panel').hidden = !context.account.admin;
+  navigate(moveFocus);
+  void loadLibrary();
+  void loadVersion();
+}
+
 function navigate(moveFocus = false) {
+  if (!activeSession(session) || !session.ready) return;
   const screens = ['library', 'add-games', 'settings'];
   const hash = location.hash.slice(1);
   const destination = screens.includes(hash) ? hash : 'library';
@@ -136,7 +412,8 @@ function navigate(moveFocus = false) {
     if (id === destination) link.setAttribute('aria-current', 'page');
     else link.removeAttribute('aria-current');
   }
-  if (destination === 'add-games') void loadUpload();
+  if (destination === 'add-games') void upload.load(session);
+  if (destination === 'settings' && session.account.admin) void manageAccounts();
   if (moveFocus) $(`${destination}-title`).focus();
 }
 
@@ -145,6 +422,96 @@ $('platform').addEventListener('change', renderGames);
 $('refresh').addEventListener('click', loadLibrary);
 $('check').addEventListener('click', () => loadVersion(true));
 window.addEventListener('hashchange', () => navigate(true));
-navigate();
-loadLibrary();
-loadVersion();
+const checkForeground = () => { if (!document.hidden && session) void revalidateWorkspace(session); };
+const suspendWorkspace = () => {
+  $('private-shell').hidden = true;
+  if (session?.validation) session.validation.suspended = true;
+};
+window.addEventListener('focus', checkForeground);
+window.addEventListener('pageshow', (event) => { if (event.persisted) checkForeground(); });
+window.addEventListener('pagehide', suspendWorkspace);
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) suspendWorkspace();
+  else checkForeground();
+});
+sessionChanges.addEventListener('message', (event) => {
+  // The notification carries no account, session or workspace data. A newer
+  // notification supersedes any validation already in flight.
+  if (event.data === 'changed' && session) void revalidateWorkspace(session, true);
+});
+
+$('refresh-accounts').addEventListener('click', () => manageAccounts());
+$('create-account').addEventListener('submit', (event) => {
+  event.preventDefault();
+  const context = workspaceSession();
+  if (!context?.account.admin || accountsBusy) return;
+  const username = $('account-username').value.toLowerCase();
+  const password = $('account-password').value;
+  const bytes = new TextEncoder().encode(password).length;
+  if (bytes < 12 || bytes > 256) {
+    accountNotice('Use a password of 12–256 UTF-8 bytes.', true);
+    $('account-password').focus();
+    return;
+  }
+  $('account-password').value = '';
+  void manageAccounts('/api/v1/accounts', 'POST', {username, password, canUpload: $('account-upload').checked}, username, context);
+});
+
+$('login-form').addEventListener('submit', async (event) => {
+  event.preventDefault();
+  const controls = $('login-controls');
+  if (controls.disabled || session) return;
+  const username = $('login-username').value;
+  const password = $('login-password').value;
+  $('login-password').value = '';
+  controls.disabled = true;
+  loginNotice();
+  try {
+    const response = await request('/api/v1/auth/login', {method: 'POST', body: {username, password}});
+    if (response.status === 401) {
+      const {error} = await response.json();
+      loginNotice(error === 'authentication_required' ?
+        'Another tab has an active session. Reload to continue, or sign out there before switching accounts.' :
+        'Incorrect username or password.', true);
+    } else if (response.status === 429) loginNotice('Too many sign-in attempts. Try again later.', true);
+    else {
+      if (response.ok) sessionChanges.postMessage('changed');
+      await startSession(validateSession(await readJSON(response)), true);
+    }
+  } catch {
+    loginNotice('Could not sign in. Check the server connection and try again.', true);
+  } finally {
+    controls.disabled = false;
+    if (!session) $('login-password').focus();
+  }
+});
+
+$('logout').addEventListener('click', async () => {
+  const context = workspaceSession();
+  if (!context) return;
+  const controls = $('login-controls');
+  controls.disabled = true;
+  clearSession(true);
+  try {
+    const response = await request('/api/v1/auth/logout', {method: 'POST', sessionId: context.id});
+    if (response.status === 204) sessionChanges.postMessage('changed');
+    else if (response.status !== 401) throw new Error('Sign-out unconfirmed');
+  } catch {
+    loginNotice('The server did not confirm sign-out. Reload and sign out again before leaving a shared device.', true);
+  } finally {
+    controls.disabled = false;
+  }
+});
+
+async function restoreSession() {
+  try {
+    const response = await request('/api/v1/auth/session');
+    if (response.status !== 401) await startSession(validateSession(await readJSON(response)), false);
+  } catch {
+    loginNotice('Could not check your session. Sign in to try again.', true);
+  } finally {
+    $('login-controls').disabled = false;
+  }
+}
+
+void restoreSession();

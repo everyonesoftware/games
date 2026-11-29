@@ -118,20 +118,43 @@ func sendJSON(w http.ResponseWriter, status int, value any) {
 	_ = json.NewEncoder(w).Encode(value)
 }
 
+func apiFailure(w http.ResponseWriter, status int, code string) {
+	sendJSON(w, status, map[string]string{"error": code})
+}
+
 func application(dir string) http.Handler {
 	return applicationWithImportStore(dir, &importStore{
 		dir:      strings.TrimSpace(os.Getenv("GAMES_IMPORT_DIR")),
-		token:    os.Getenv("GAMES_UPLOAD_TOKEN"),
 		syncRoot: func(root *os.Root) error { return syncImportDir(root, ".") },
 	})
 }
 
 func applicationWithImportStore(dir string, imports *importStore) http.Handler {
 	configuredHost := strings.TrimSpace(os.Getenv("GAMES_ALLOWED_HOST"))
+	accounts, err := openAccountStore(strings.TrimSpace(os.Getenv("GAMES_AUTH_DIR")), os.Getenv("GAMES_ADMIN_USERNAME"), os.Getenv("GAMES_ADMIN_PASSWORD_FILE"), dir, imports.dir)
+	if err != nil {
+		log.Print("Games accounts unavailable; check account directory and bootstrap configuration")
+	}
 	mux := http.NewServeMux()
+	mux.HandleFunc("POST /api/v1/auth/login", func(w http.ResponseWriter, r *http.Request) {
+		accounts.login(w, r, configuredHost)
+	})
+	mux.HandleFunc("GET /api/v1/auth/session", func(w http.ResponseWriter, r *http.Request) {
+		sendJSON(w, http.StatusOK, r.Context().Value(currentSessionKey{}).(sessionView))
+	})
+	mux.HandleFunc("POST /api/v1/auth/logout", func(w http.ResponseWriter, r *http.Request) {
+		accounts.logout(w, r, configuredHost)
+	})
+	accounts.adminRoutes(mux)
 	mux.HandleFunc("GET /api/v1/imports", imports.capabilities)
 	mux.HandleFunc("POST /api/v1/imports", func(w http.ResponseWriter, r *http.Request) {
-		imports.upload(w, r, dir, configuredHost)
+		if !r.Context().Value(currentSessionKey{}).(sessionView).CanUpload {
+			apiFailure(w, http.StatusForbidden, "upload_forbidden")
+			return
+		}
+		imports.upload(w, r, dir, func(publish func() error) (bool, error) {
+			return accounts.publishImport(w, r, publish)
+		})
 	})
 	mux.HandleFunc("GET /api/v1/library", func(w http.ResponseWriter, _ *http.Request) {
 		games, err := imports.readCatalog(dir)
@@ -169,6 +192,7 @@ func applicationWithImportStore(dir string, imports *importStore) http.Handler {
 			_, _ = w.Write(body)
 		})
 	}
+	protected := accounts.authGate(mux, configuredHost)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
 		w.Header().Set("X-Content-Type-Options", "nosniff")
@@ -177,7 +201,7 @@ func applicationWithImportStore(dir string, imports *importStore) http.Handler {
 			http.Error(w, "Local Games access only", http.StatusForbidden)
 			return
 		}
-		mux.ServeHTTP(w, r)
+		protected.ServeHTTP(w, r)
 	})
 }
 

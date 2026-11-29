@@ -1,6 +1,8 @@
+using System.Net;
 using System.Reflection;
 using Games.Core;
 using Microsoft.UI;
+using Microsoft.UI.Dispatching;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Markup;
@@ -10,14 +12,16 @@ namespace Games.App;
 
 internal sealed partial class MainWindow : Window
 {
-    private static readonly HttpClient LibraryHttp = new(new HttpClientHandler { AllowAutoRedirect = false, UseCookies = false });
     private static readonly HttpClient UpdateHttp = new(new HttpClientHandler { AllowAutoRedirect = false, UseCookies = false });
-    private readonly LibraryClient library = new(LibraryHttp);
+    private const string SessionExpired = "Your Games session expired. Sign in again.";
     private readonly Grid root;
     private readonly WindowsUpdates updates;
+    private readonly DispatcherQueueTimer sessionExpiryTimer;
     private IReadOnlyList<Game> games = [];
     private CancellationTokenSource? request;
-    private Uri? server;
+    private CancellationTokenSource? revalidation;
+    private (LibraryClient Client, Uri Server)? session;
+    private bool foreground;
     private bool closed;
     private bool hasLibrary;
 
@@ -48,35 +52,43 @@ internal sealed partial class MainWindow : Window
             root.XamlRoot.Changed += (_, _) => UpdateTitleBarInsets();
         };
         root.SizeChanged += (_, _) => UpdateTitleBarInsets();
+        sessionExpiryTimer = DispatcherQueue.CreateTimer();
+        sessionExpiryTimer.IsRepeating = false;
+        sessionExpiryTimer.Tick += (_, _) => ArmSessionExpiry();
+        Activated += OnActivated;
 
         C<ToggleButton>("LibraryNav").Click += (_, _) => ShowSettings(false);
         C<ToggleButton>("SettingsNav").Click += (_, _) => ShowSettings(true);
-        C<TextBox>("Search").TextChanged += (_, _) => { if (hasLibrary) RenderGames(); };
-        C<Button>("RefreshLibrary").Click += async (_, _) => { if (server is { } active) await LoadLibraryAsync(active); };
-        C<Button>("ConnectServer").Click += async (_, _) =>
+        C<TextBox>("Search").TextChanged += (_, _) => { if (hasLibrary && CanUseWorkspace()) RenderGames(); };
+        C<Button>("RefreshLibrary").Click += async (_, _) => { if (CanUseWorkspace()) await LoadLibraryAsync(); };
+        C<Button>("SignIn").Click += async (_, _) => await SignInAsync();
+        C<PasswordBox>("Password").KeyDown += async (_, args) =>
         {
-            if (LibraryClient.ParseServer(C<TextBox>("ServerAddress").Text) is not { } endpoint)
-            {
-                C<TextBlock>("ServerStatus").Text = "Enter an HTTPS server address without a path or credentials.";
-                return;
-            }
-            ShowSettings(false);
-            C<ToggleButton>("LibraryNav").Focus(FocusState.Programmatic);
-            await LoadLibraryAsync(endpoint);
+            if (args.Key != Windows.System.VirtualKey.Enter) return;
+            args.Handled = true;
+            await SignInAsync();
         };
+        C<Button>("SignOut").Click += async (_, _) => await SignOutAsync();
 
         C<TextBlock>("InstalledVersion").Text = $"Current Version: {assembly.GetName().Version?.ToString(3)}";
         string? feed = assembly.GetCustomAttributes<AssemblyMetadataAttribute>().SingleOrDefault(entry => entry.Key == "GamesWindowsFeed")?.Value;
         updates = new WindowsUpdates(VelopackEngine.Create(feed, UpdateHttp));
         updates.Changed += RenderUpdates;
-        C<Button>("CheckUpdates").Click += async (_, _) => await updates.CheckAsync();
-        C<Button>("DownloadUpdate").Click += async (_, _) => await updates.DownloadAsync();
-        C<Button>("RestartUpdate").Click += async (_, _) => await updates.RestartAsync();
+        C<Button>("CheckUpdates").Click += async (_, _) => { if (CanUseWorkspace()) await updates.CheckAsync(); };
+        C<Button>("DownloadUpdate").Click += async (_, _) => { if (CanUseWorkspace()) await updates.DownloadAsync(); };
+        C<Button>("RestartUpdate").Click += async (_, _) => { if (CanUseWorkspace()) await updates.RestartAsync(); };
         RenderUpdates();
         Closed += (_, _) =>
         {
             closed = true;
-            request?.Cancel();
+            Activated -= OnActivated;
+            sessionExpiryTimer.Stop();
+            CancelRevalidation();
+            session?.Client.ClearSession();
+            session = null;
+            CancelRequest();
+            ClearLibrary();
+            C<PasswordBox>("Password").Password = "";
             updates.Changed -= RenderUpdates;
             updates.Dispose();
         };
@@ -87,14 +99,9 @@ internal sealed partial class MainWindow : Window
         _ = updates.StartAsync();
         var address = Environment.GetEnvironmentVariable("GAMES_SERVER_URL");
         if (LibraryClient.ParseServer(address) is { } endpoint)
-        {
             C<TextBox>("ServerAddress").Text = endpoint.AbsoluteUri;
-            _ = LoadLibraryAsync(endpoint);
-        }
         else if (!string.IsNullOrWhiteSpace(address))
-        {
-            C<TextBlock>("LibraryStatus").Text = "The configured server address is invalid. Enter an HTTPS address in Settings.";
-        }
+            C<TextBlock>("SignInStatus").Text = "The configured server URL is invalid.";
     }
 
     private T C<T>(string name) where T : DependencyObject =>
@@ -109,50 +116,241 @@ internal sealed partial class MainWindow : Window
 
     private void ShowSettings(bool settings)
     {
+        if (!CanUseWorkspace()) return;
         C<ToggleButton>("LibraryNav").IsChecked = !settings;
         C<ToggleButton>("SettingsNav").IsChecked = settings;
         C<Grid>("LibraryPage").Visibility = Show(!settings);
         C<ScrollViewer>("SettingsPage").Visibility = Show(settings);
     }
 
-    private async Task LoadLibraryAsync(Uri endpoint)
+    private bool ArmSessionExpiry()
     {
-        if (closed) return;
-        var previous = request;
+        sessionExpiryTimer.Stop();
+        if (closed || session is not { } active) return false;
+        if (active.Client.SessionTimeRemaining is not { } remaining)
+        {
+            EnterSignedOut(SessionExpired);
+            return false;
+        }
+        // Recheck absolute UTC after clock changes, and schedule the final tick at the actual deadline.
+        sessionExpiryTimer.Interval = TimeSpan.FromTicks(Math.Clamp(remaining.Ticks, TimeSpan.TicksPerMillisecond, TimeSpan.TicksPerSecond));
+        sessionExpiryTimer.Start();
+        return true;
+    }
+
+    private bool CanUseWorkspace() => foreground && C<Grid>("SignedInWorkspace").Visibility == Visibility.Visible && ArmSessionExpiry();
+
+    private async void OnActivated(object sender, WindowActivatedEventArgs args)
+    {
+        bool active = args.WindowActivationState != WindowActivationState.Deactivated;
+        if (closed || active == foreground) return;
+        foreground = active;
+        if (!foreground)
+        {
+            // Remove all private controls from view before any subsequent foreground paint.
+            C<Grid>("SignedInWorkspace").Visibility = Visibility.Collapsed;
+            CancelRevalidation();
+            C<TextBlock>("SessionStatus").Visibility = Visibility.Collapsed;
+            return;
+        }
+        if (session is { } retained && ArmSessionExpiry()) await RevalidateAsync(retained);
+    }
+
+    private async Task RevalidateAsync((LibraryClient Client, Uri Server) active)
+    {
+        using var owner = new CancellationTokenSource();
+        revalidation = owner;
+        C<TextBlock>("SessionStatus").Visibility = Visibility.Visible;
+        try
+        {
+            await active.Client.ReadAccountAsync(active.Server, owner.Token);
+        }
+        catch (Exception ex) when (IsReadFailure(ex))
+        {
+            if (ReferenceEquals(revalidation, owner))
+                EnterSignedOut(IsUnauthorized(ex) ? SessionExpired : "Couldn’t verify your Games session. Sign in again.");
+            return;
+        }
+        // Another deactivation, logout, expiry or close invalidates this response.
+        if (!foreground || !ReferenceEquals(revalidation, owner) || !ArmSessionExpiry()) return;
+        revalidation = null;
+        RevealWorkspace();
+    }
+
+    private void CancelRevalidation()
+    {
+        var previous = revalidation;
+        revalidation = null;
+        previous?.Cancel();
+    }
+
+    private void RevealWorkspace()
+    {
+        C<TextBlock>("SessionStatus").Visibility = Visibility.Collapsed;
+        C<Grid>("SignedInWorkspace").Visibility = Visibility.Visible;
+    }
+
+    private async Task SignInAsync()
+    {
+        if (closed || session is not null || request is not null) return;
+        var passwordBox = C<PasswordBox>("Password");
+        if (LibraryClient.ParseServer(C<TextBox>("ServerAddress").Text) is not { } endpoint)
+        {
+            C<TextBlock>("SignInStatus").Text = "Enter a trusted HTTPS server URL without a path or credentials. HTTP is allowed only on loopback.";
+            return;
+        }
+        var username = C<TextBox>("Username").Text.Trim();
+        if (username.Length == 0 || passwordBox.Password.Length == 0)
+        {
+            C<TextBlock>("SignInStatus").Text = "Enter your username and password.";
+            return;
+        }
         using var owner = new CancellationTokenSource();
         request = owner;
+        SetSignInEnabled(false);
+        C<TextBlock>("SignInStatus").Text = "Signing in…";
+        var client = new LibraryClient();
+        GamesAccount account;
+        try
+        {
+            var attempt = client.SignInAsync(endpoint, username, passwordBox.Password, owner.Token);
+            passwordBox.Password = "";
+            account = await attempt;
+            if (!Owns(owner))
+            {
+                client.ClearSession();
+                return;
+            }
+        }
+        catch (Exception ex) when (IsReadFailure(ex))
+        {
+            client.ClearSession();
+            if (Owns(owner)) C<TextBlock>("SignInStatus").Text = ex switch
+            {
+                HttpRequestException { StatusCode: HttpStatusCode.Unauthorized } => "The username or password is incorrect.",
+                HttpRequestException { StatusCode: HttpStatusCode.TooManyRequests } => "Too many sign-in attempts. Try again later.",
+                InvalidDataException => "Games Server returned an invalid sign-in response.",
+                _ => "Couldn’t sign in. Check the server URL and connection, then try again.",
+            };
+            return;
+        }
+        finally
+        {
+            if (Owns(owner))
+            {
+                request = null;
+                SetSignInEnabled(true);
+            }
+        }
+
+        session = (client, endpoint);
+        C<TextBlock>("AccountName").Text = $"Signed in as {account.Username}";
+        C<TextBlock>("SignInStatus").Text = "";
+        C<ScrollViewer>("SignInPage").Visibility = Visibility.Collapsed;
+        if (!ArmSessionExpiry()) return;
+        if (foreground)
+        {
+            RevealWorkspace();
+            C<ToggleButton>("LibraryNav").Focus(FocusState.Programmatic);
+        }
+        await LoadLibraryAsync();
+    }
+
+    private async Task SignOutAsync()
+    {
+        if (!CanUseWorkspace() || session is not { } active) return;
+        EnterSignedOut("Signed out on this device.", clearCredentials: false);
+        try { await active.Client.SignOutAsync(); }
+        catch (Exception ex) when (IsReadFailure(ex)) { /* Local sign-out is final even if the server is unavailable. */ }
+    }
+
+    private void EnterSignedOut(string status, bool clearCredentials = true)
+    {
+        if (clearCredentials) session?.Client.ClearSession();
+        session = null;
+        sessionExpiryTimer.Stop();
+        C<Grid>("SignedInWorkspace").Visibility = Visibility.Collapsed;
+        C<TextBlock>("SessionStatus").Visibility = Visibility.Collapsed;
+        CancelRevalidation();
+        CancelRequest();
+        ClearLibrary();
+        C<TextBox>("Search").Text = "";
+        C<TextBlock>("AccountName").Text = "";
+        C<TextBlock>("ServerStatus").Text = "";
+        C<TextBlock>("LibraryStatus").Text = "";
+        C<ProgressBar>("LibraryProgress").Visibility = Visibility.Collapsed;
+        C<Button>("RefreshLibrary").IsEnabled = false;
+        C<ToggleButton>("LibraryNav").IsChecked = true;
+        C<ToggleButton>("SettingsNav").IsChecked = false;
+        C<Grid>("LibraryPage").Visibility = Visibility.Visible;
+        C<ScrollViewer>("SettingsPage").Visibility = Visibility.Collapsed;
+        C<TextBox>("Username").Text = "";
+        C<PasswordBox>("Password").Password = "";
+        C<TextBlock>("SignInStatus").Text = status;
+        C<ScrollViewer>("SignInPage").Visibility = Visibility.Visible;
+        C<TextBox>("Username").Focus(FocusState.Programmatic);
+    }
+
+    private void SetSignInEnabled(bool enabled)
+    {
+        C<TextBox>("ServerAddress").IsEnabled = enabled;
+        C<TextBox>("Username").IsEnabled = enabled;
+        C<PasswordBox>("Password").IsEnabled = enabled;
+        C<Button>("SignIn").IsEnabled = enabled;
+    }
+
+    private void CancelRequest()
+    {
+        var previous = request;
+        request = null;
         previous?.Cancel();
-        server = endpoint;
+    }
+
+    private void ClearLibrary()
+    {
         games = [];
         hasLibrary = false;
         C<ListView>("GamesList").ItemsSource = null;
+    }
+
+    private async Task LoadLibraryAsync()
+    {
+        if (closed || session is not { } active || request is not null) return;
+        using var owner = new CancellationTokenSource();
+        request = owner;
+        ClearLibrary();
         C<Button>("RefreshLibrary").IsEnabled = false;
         C<ProgressBar>("LibraryProgress").Visibility = Visibility.Visible;
         C<TextBlock>("LibraryStatus").Text = "Loading library…";
         C<TextBlock>("ServerStatus").Text = "Loading library…";
         try
         {
-            var result = await library.ReadAsync(endpoint, owner.Token);
-            if (!Owns(owner)) return;
+            var result = await active.Client.ReadAsync(active.Server, owner.Token);
+            if (!Owns(owner) || !ArmSessionExpiry()) return;
             games = result;
             hasLibrary = true;
             RenderGames();
             C<ProgressBar>("LibraryProgress").Visibility = Visibility.Collapsed;
-            C<Button>("RefreshLibrary").IsEnabled = true;
             C<TextBlock>("ServerStatus").Text = "Library loaded. Reading server version…";
             try
             {
-                var version = await library.ReadVersionAsync(endpoint, owner.Token);
-                if (Owns(owner)) C<TextBlock>("ServerStatus").Text = $"Connected · Games Server {version}";
+                var version = await active.Client.ReadVersionAsync(active.Server, owner.Token);
+                if (Owns(owner) && ArmSessionExpiry()) C<TextBlock>("ServerStatus").Text = $"Connected · Games Server {version}";
             }
-            catch (Exception ex) when (IsReadFailure(ex))
+            catch (Exception ex) when (IsReadFailure(ex) && !IsUnauthorized(ex))
             {
-                if (Owns(owner)) C<TextBlock>("ServerStatus").Text = "Library loaded. Server version is unavailable.";
+                if (Owns(owner) && ArmSessionExpiry()) C<TextBlock>("ServerStatus").Text = "Library loaded. Server version is unavailable.";
             }
         }
         catch (Exception ex) when (IsReadFailure(ex))
         {
             if (!Owns(owner)) return;
+            if (IsUnauthorized(ex))
+            {
+                EnterSignedOut(SessionExpired);
+                return;
+            }
+            if (!ArmSessionExpiry()) return;
             string error = ex is InvalidDataException ? "Games Server returned an invalid library." : "Couldn’t reach the Games Server library.";
             C<TextBlock>("LibraryStatus").Text = $"{error} Select Refresh to try again.";
             C<TextBlock>("ServerStatus").Text = error;
@@ -169,6 +367,7 @@ internal sealed partial class MainWindow : Window
     }
 
     private bool Owns(CancellationTokenSource owner) => !closed && ReferenceEquals(request, owner);
+    private static bool IsUnauthorized(Exception error) => error is HttpRequestException { StatusCode: HttpStatusCode.Unauthorized };
     private static bool IsReadFailure(Exception error) => error is HttpRequestException or IOException or InvalidDataException or OperationCanceledException;
     private static Visibility Show(bool value) => value ? Visibility.Visible : Visibility.Collapsed;
 

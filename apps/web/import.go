@@ -4,7 +4,7 @@ import (
 	"bytes"
 	"crypto/rand"
 	"crypto/sha256"
-	"crypto/subtle"
+
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -12,7 +12,7 @@ import (
 	"io"
 	"mime/multipart"
 	"net/http"
-	"net/url"
+
 	"os"
 	"path/filepath"
 	"sort"
@@ -36,9 +36,9 @@ const (
 var errUploadLimit = errors.New("upload limit exceeded")
 
 type importStore struct {
-	dir, token string
-	write      sync.Mutex
-	syncRoot   func(*os.Root) error
+	dir      string
+	write    sync.Mutex
+	syncRoot func(*os.Root) error
 }
 
 type proposedGame struct {
@@ -58,9 +58,7 @@ type importReceipt struct {
 }
 
 func (s *importStore) enabled() bool {
-	return s.dir != "" && len(s.token) >= 24 && len(s.token) <= 256 && strings.IndexFunc(s.token, func(c rune) bool {
-		return !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '-' || c == '_')
-	}) < 0
+	return s.dir != ""
 }
 
 func (s *importStore) capabilities(w http.ResponseWriter, _ *http.Request) {
@@ -266,58 +264,32 @@ func catalogBody(games []game) ([]byte, error) {
 	return body, err
 }
 
-func uploadFailure(w http.ResponseWriter, status int, code string) {
-	sendJSON(w, status, map[string]string{"error": code})
-}
-
 func readUploadFailure(w http.ResponseWriter, err error) {
 	var sizeError *http.MaxBytesError
 	var diskError *os.PathError
 	switch {
 	case errors.Is(err, errUploadLimit), errors.As(err, &sizeError):
-		uploadFailure(w, http.StatusRequestEntityTooLarge, "upload_limit")
+		apiFailure(w, http.StatusRequestEntityTooLarge, "upload_limit")
 	case errors.As(err, &diskError):
-		uploadFailure(w, http.StatusServiceUnavailable, "storage_unavailable")
+		apiFailure(w, http.StatusServiceUnavailable, "storage_unavailable")
 	default:
-		uploadFailure(w, http.StatusBadRequest, "invalid_batch")
+		apiFailure(w, http.StatusBadRequest, "invalid_batch")
 	}
 }
 
-func (s *importStore) upload(w http.ResponseWriter, r *http.Request, looseDir, configuredHost string) {
+func (s *importStore) upload(w http.ResponseWriter, r *http.Request, looseDir string, publish func(func() error) (bool, error)) {
 	if !s.enabled() {
-		uploadFailure(w, http.StatusForbidden, "uploads_disabled")
-		return
-	}
-	if origin := r.Header.Get("Origin"); origin != "" {
-		u, err := url.Parse(origin)
-		if err != nil || (u.Scheme != "http" && u.Scheme != "https") ||
-			u.User != nil || u.Path != "" || u.RawQuery != "" || u.Fragment != "" {
-			uploadFailure(w, http.StatusForbidden, "origin_not_allowed")
-			return
-		}
-		// A private HTTPS proxy may replace the public Host with its loopback upstream.
-		// Only the configured default-port origin can use this exception, not forwarded headers.
-		proxied := configuredHost != "" && allowedHost(r.Host, "") && u.Host == u.Hostname() &&
-			strings.EqualFold(origin, "https://"+configuredHost)
-		if !strings.EqualFold(u.Host, r.Host) && !proxied {
-			uploadFailure(w, http.StatusForbidden, "origin_not_allowed")
-			return
-		}
-	}
-	provided, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
-	wantedHash, providedHash := sha256.Sum256([]byte(s.token)), sha256.Sum256([]byte(provided))
-	if !ok || subtle.ConstantTimeCompare(wantedHash[:], providedHash[:]) != 1 {
-		uploadFailure(w, http.StatusUnauthorized, "wrong_upload_key")
+		apiFailure(w, http.StatusServiceUnavailable, "uploads_disabled")
 		return
 	}
 	if !s.write.TryLock() {
-		uploadFailure(w, http.StatusConflict, "upload_busy")
+		apiFailure(w, http.StatusConflict, "upload_busy")
 		return
 	}
 	defer s.write.Unlock()
 	limit := int64(maxUploadBytes) + (1 << 20) // Bounded multipart overhead in addition to payloads.
 	if r.ContentLength > limit {
-		uploadFailure(w, http.StatusRequestEntityTooLarge, "upload_limit")
+		apiFailure(w, http.StatusRequestEntityTooLarge, "upload_limit")
 		return
 	}
 	deadline := time.Now().Add(uploadTimeout)
@@ -350,7 +322,7 @@ func (s *importStore) upload(w http.ResponseWriter, r *http.Request, looseDir, c
 	defer root.Close()
 	imported, err := s.catalog(root)
 	if err != nil {
-		uploadFailure(w, http.StatusServiceUnavailable, "storage_unavailable")
+		apiFailure(w, http.StatusServiceUnavailable, "storage_unavailable")
 		return
 	}
 	known := make(map[string]bool, len(imported))
@@ -378,7 +350,7 @@ func (s *importStore) upload(w http.ResponseWriter, r *http.Request, looseDir, c
 				return
 			}
 			if part.FormName() != "file" || part.FileName() == "" || part.Header.Get("Content-Transfer-Encoding") != "" {
-				uploadFailure(w, http.StatusBadRequest, "invalid_batch")
+				apiFailure(w, http.StatusBadRequest, "invalid_batch")
 				return
 			}
 			name := fmt.Sprintf("game-%02d-file-%02d%s", index+1, order+1, strings.ToLower(filepath.Ext(original)))
@@ -417,9 +389,12 @@ func (s *importStore) upload(w http.ResponseWriter, r *http.Request, looseDir, c
 		return
 	}
 	if len(records) == 0 {
+		if allowed, _ := publish(nil); !allowed {
+			return
+		}
 		// A previous rename may be visible even though syncing its directory failed.
 		if err := s.syncRoot(root); err != nil {
-			uploadFailure(w, http.StatusServiceUnavailable, "upload_not_confirmed")
+			apiFailure(w, http.StatusServiceUnavailable, "upload_not_confirmed")
 			return
 		}
 		sendJSON(w, http.StatusOK, receipt)
@@ -427,16 +402,16 @@ func (s *importStore) upload(w http.ResponseWriter, r *http.Request, looseDir, c
 	}
 	loose, err := catalog(looseDir)
 	if err != nil {
-		uploadFailure(w, http.StatusServiceUnavailable, "library_unavailable")
+		apiFailure(w, http.StatusServiceUnavailable, "library_unavailable")
 		return
 	}
 	if _, err = catalogBody(append(append(loose, imported...), receipt.Added...)); err != nil {
-		uploadFailure(w, http.StatusConflict, "library_full")
+		apiFailure(w, http.StatusConflict, "library_full")
 		return
 	}
 	data, err := json.Marshal(records)
 	if err != nil || len(data) > maxStoredManifest {
-		uploadFailure(w, http.StatusRequestEntityTooLarge, "upload_limit")
+		apiFailure(w, http.StatusRequestEntityTooLarge, "upload_limit")
 		return
 	}
 	metadata, err := root.OpenFile(filepath.Join(stage, "games.json"), os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
@@ -454,18 +429,22 @@ func (s *importStore) upload(w http.ResponseWriter, r *http.Request, looseDir, c
 		err = syncImportDir(root, stage)
 	}
 	if err != nil {
-		uploadFailure(w, http.StatusServiceUnavailable, "storage_unavailable")
+		apiFailure(w, http.StatusServiceUnavailable, "storage_unavailable")
 		return
 	}
 	if r.Context().Err() != nil {
 		return
 	}
-	if err = root.Rename(stage, "batch-"+id); err != nil {
-		uploadFailure(w, http.StatusServiceUnavailable, "storage_unavailable")
+	allowed, err := publish(func() error { return root.Rename(stage, "batch-"+id) })
+	if !allowed {
+		return
+	}
+	if err != nil {
+		apiFailure(w, http.StatusServiceUnavailable, "storage_unavailable")
 		return
 	}
 	if err = s.syncRoot(root); err != nil {
-		uploadFailure(w, http.StatusServiceUnavailable, "upload_not_confirmed")
+		apiFailure(w, http.StatusServiceUnavailable, "upload_not_confirmed")
 		return
 	}
 	sendJSON(w, http.StatusCreated, receipt)

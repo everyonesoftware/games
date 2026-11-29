@@ -1,15 +1,20 @@
 package com.everyonesoftware.games
 
+import android.app.Instrumentation
 import android.content.ComponentName
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.drawable.Drawable
+import android.os.SystemClock
+import android.view.InputDevice
+import android.view.KeyCharacterMap
 import android.view.KeyEvent
+import android.view.MotionEvent
 import android.view.View
 import android.widget.Button
-import android.widget.TextView
+import android.widget.EditText
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import org.junit.Assert.*
@@ -18,6 +23,25 @@ import org.junit.runner.RunWith
 
 @RunWith(AndroidJUnit4::class)
 class LauncherTest {
+    @Test fun freshLaunchShowsOnlySignIn() {
+        val instrument = InstrumentationRegistry.getInstrumentation()
+        val target = instrument.targetContext
+        val launcher = Intent(target, MainActivity::class.java)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
+        val activity = instrument.startActivitySync(launcher) as MainActivity
+        try {
+            instrument.waitForIdleSync()
+            assertNull(activity.window.decorView.findViewWithTag<View>("settings"))
+            assertNull(activity.window.decorView.findViewWithTag<View>("catalog"))
+            assertNotNull(activity.window.decorView.findViewWithTag<View>("server-address"))
+            assertNotNull(activity.window.decorView.findViewWithTag<View>("username"))
+            assertNotNull(activity.window.decorView.findViewWithTag<View>("password"))
+            assertNotNull(activity.window.decorView.findViewWithTag<View>("sign-in"))
+        } finally {
+            instrument.runOnMainSync { activity.finish() }
+        }
+    }
+
     @Test fun launcherUsesGamepadArtwork() {
         val target = InstrumentationRegistry.getInstrumentation().targetContext
         val gamesIcon = target.getDrawable(target.applicationInfo.icon)!!.renderAt(128, 128)
@@ -40,7 +64,7 @@ class LauncherTest {
         }
     }
 
-    @Test fun launcherToSettingsAndBackByNativeInput() {
+    @Test fun launcherSubmitsSignInByNativeInputWithoutOpeningPrivateScreens() {
         val instrument = InstrumentationRegistry.getInstrumentation()
         val target = instrument.targetContext
         val category = if (BuildConfig.TV) Intent.CATEGORY_LEANBACK_LAUNCHER else Intent.CATEGORY_LAUNCHER
@@ -51,37 +75,59 @@ class LauncherTest {
         val activity = instrument.startActivitySync(launcher) as MainActivity
         try {
             instrument.waitForIdleSync()
-            val settings = activity.findViewWithTag<Button>("settings")
-            assertEquals("Settings", settings.text.toString())
-            assertEquals("Connect to a Games server to browse your library.", activity.findViewWithTag<TextView>("library-message").text.toString())
+            val address = activity.findViewWithTag<EditText>("server-address")
+            val username = activity.findViewWithTag<EditText>("username")
+            val password = activity.findViewWithTag<EditText>("password")
+            val signIn = activity.findViewWithTag<Button>("sign-in")
+            awaitWindowFocus(instrument, activity)
+            instrument.runOnMainSync { address.setText("http://invalid.example") }
             if (BuildConfig.TV) {
-                assertEquals("connect", activity.currentFocus?.tag)
-                instrument.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_UP)
-                instrument.waitForIdleSync()
-                assertSame(settings, activity.currentFocus)
-                instrument.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_CENTER)
+                assertSame(address, activity.currentFocus)
+                listOf(username, password, signIn).forEach {
+                    sendDpad(instrument, KeyEvent.KEYCODE_DPAD_DOWN)
+                    instrument.waitForIdleSync()
+                    assertSame(it, activity.currentFocus)
+                }
+                sendDpad(instrument, KeyEvent.KEYCODE_DPAD_CENTER)
             } else {
                 val location = IntArray(2)
-                settings.getLocationOnScreen(location)
-                assertEquals(0, instrument.uiAutomation.executeShellCommand("input tap ${location[0] + settings.width / 2} ${location[1] + settings.height / 2}").use { descriptor ->
-                    android.os.ParcelFileDescriptor.AutoCloseInputStream(descriptor).readBytes().size
-                })
+                signIn.getLocationOnScreen(location)
+                val x = location[0] + signIn.width / 2f
+                val y = location[1] + signIn.height / 2f
+                val down = SystemClock.uptimeMillis()
+                for (action in listOf(MotionEvent.ACTION_DOWN, MotionEvent.ACTION_UP)) {
+                    val event = MotionEvent.obtain(down, SystemClock.uptimeMillis(), action, x, y, 0)
+                    event.source = InputDevice.SOURCE_TOUCHSCREEN
+                    try { instrument.sendPointerSync(event) } finally { event.recycle() }
+                }
             }
             instrument.waitForIdleSync()
-            assertEquals("Current Version: ${BuildConfig.VERSION_NAME}", activity.findViewWithTag<TextView>("version").text.toString())
-            val check = activity.findViewWithTag<Button>("check")
-            if (BuildConfig.TV) {
-                assertSame(check, activity.currentFocus)
-                instrument.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_CENTER)
-            } else instrument.runOnMainSync { check.performClick() }
-            instrument.waitForIdleSync()
-            assertEquals("Update checking is unavailable for this build.", activity.findViewWithTag<TextView>("update-status").text.toString())
-            instrument.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
-            instrument.waitForIdleSync()
-            assertEquals("Settings", activity.findViewWithTag<Button>("settings").text.toString())
-            if (BuildConfig.TV) assertEquals("settings", activity.currentFocus?.tag)
+            assertNotNull(address.error)
+            assertNull(activity.window.decorView.findViewWithTag<View>("settings"))
+            assertNull(activity.window.decorView.findViewWithTag<View>("catalog"))
+            assertSame(address, activity.currentFocus)
         } finally {
             instrument.runOnMainSync { activity.finish() }
+        }
+    }
+
+    private fun awaitWindowFocus(instrument: Instrumentation, activity: MainActivity) {
+        val deadline = SystemClock.uptimeMillis() + 15_000
+        do {
+            var focused = false
+            instrument.runOnMainSync { focused = activity.hasWindowFocus() }
+            if (focused) return
+            SystemClock.sleep(50)
+        } while (SystemClock.uptimeMillis() < deadline)
+        fail("Sign-in window did not receive input focus")
+    }
+
+    private fun sendDpad(instrument: Instrumentation, keyCode: Int) {
+        val down = SystemClock.uptimeMillis()
+        for (action in listOf(KeyEvent.ACTION_DOWN, KeyEvent.ACTION_UP)) {
+            val event = KeyEvent(down, SystemClock.uptimeMillis(), action, keyCode, 0, 0,
+                KeyCharacterMap.VIRTUAL_KEYBOARD, 0, 0, InputDevice.SOURCE_DPAD)
+            assertTrue("D-pad event was not injected", instrument.uiAutomation.injectInputEvent(event, true))
         }
     }
 

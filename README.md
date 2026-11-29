@@ -8,29 +8,24 @@ A local-first game library with a self-hosted web server and native clients. Gam
 
 ## Run the web app
 
-Create `library/` at the repository root and add supported files at its top level, or set `GAMES_LIBRARY_DIR` in a copy of `.env.example`. The scanner recognizes `.sfc`, `.smc`, `.cue`, `.chd`, `.pbp`, and `.gba`. It indexes names only and does not validate file contents.
+Create `library/` at the repository root and add supported files at its top level, or set `GAMES_LIBRARY_DIR` in a copy of `.env.example`. The scanner recognizes `.sfc`, `.smc`, `.cue`, `.chd`, `.pbp`, and `.gba`. It indexes names only and does not validate file contents. On a new installation, [bootstrap a Games administrator](apps/web/README.md#first-administrator) before starting the normal Compose service.
 
 ```sh
 mkdir -p library
 docker compose --env-file .env.example up --build
 ```
 
-Open `http://127.0.0.1:8080`. The example binds to loopback and mounts the library read-only. Use Docker Engine 28+ or an independently verified firewall boundary with older versions. Keep the Compose project's default network free of untrusted peers. This development service does not authenticate readers; do not expose it publicly. Native clients require an operator-controlled, device-trusted private HTTPS endpoint.
+Open `http://127.0.0.1:8080` and sign in. The example binds to loopback and mounts the library read-only. Use Docker Engine 28+ or an independently verified firewall boundary with older versions. Keep the Compose project's default network free of untrusted peers. Do not expose the service publicly. Native clients require an operator-controlled, device-trusted private HTTPS endpoint and compatible releases that support accounts.
 
-For private Tailscale access, keep Games bound to loopback and point Tailscale Serve at that listener. Set `GAMES_ALLOWED_HOST` in your Compose env file (or in the standalone server's environment) to the exact hostname from the Tailscale URL, without its scheme, port, or path. Rebuild and recreate the Compose service with your env file, then open the HTTPS URL from a device authorized by your tailnet policy. The hostname setting does not authenticate readers; use Serve, not public Funnel.
+For private Tailscale access, keep Games bound to loopback and point Tailscale Serve at that listener. Set `GAMES_ALLOWED_HOST` in your Compose env file (or in the standalone server's environment) to the exact hostname from the Tailscale URL, without its scheme, port, or path. Rebuild and recreate the Compose service with your env file, then open the HTTPS URL from a device authorized by your tailnet policy and sign in to Games. Use Serve, not public Funnel.
 
 If you use a custom Compose stack with a Tailscale sidecar sharing the Games network namespace, set `GAMES_ALLOWED_HOST` under the **Games** service's `environment` and use an image built from a version that supports it. Start Games with `-listen 127.0.0.1:8080 -library /library`, point Serve at `http://127.0.0.1:8080`, and omit host `ports` mappings for Games.
 
-To run without Docker:
-
-```sh
-cd apps/web
-go run . -library ../../library
-```
+For standalone Go server setup, see [the first administrator instructions](apps/web/README.md#first-administrator).
 
 ### Add games in bulk
 
-On a private Games Server with uploads enabled, open **Add games**, choose or drop files, review the batch, enter the upload key, and select **Upload**. Imported games appear in the shared library. See [enable bulk upload](apps/web/README.md#enable-bulk-upload) for the private, opt-in setup and supported files.
+Sign in with an account that has upload permission, open **Add games**, choose or drop files, review the batch, and select **Upload**. Imported games appear in the shared library. See [enable bulk upload](apps/web/README.md#enable-bulk-upload) for the storage setup and supported files.
 
 ## Validate
 

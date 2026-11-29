@@ -1,8 +1,8 @@
 # Games for Windows · first slice
 
-`Games.App` is an unpackaged x64 WinUI 3 desktop app, not a browser wrapper. It opens without sample records. In Settings, provide an operator-controlled HTTPS Games Server origin, or set `GAMES_SERVER_URL` before launch. The server address is kept in memory for the session. Search filters the loaded catalog, and Refresh reads it again. Settings shows the client version and, when reachable, the server build version. Library and transport failures are not shown as an empty catalog.
+`Games.App` is an unpackaged x64 WinUI 3 desktop app, not a browser wrapper. On the sign-in screen, enter an operator-controlled Games Server origin, username, and password. `GAMES_SERVER_URL` can prefill the origin but does not sign in. The app keeps the session only in memory and does not save passwords. Sign out in Settings to revoke the session and clear the catalog. A protected `401` or the session’s absolute expiry clears the workspace even without user interaction. When the window returns to the foreground, it verifies the same session before showing the library or Settings again. If verification fails, it clears the workspace and asks you to sign in again. Search filters the loaded catalog, and Refresh reads it again. Settings shows the client version and, when reachable, the server build version. Library and transport failures are not shown as an empty catalog.
 
-The development Go server listens on loopback HTTP. For native integration, use a trusted HTTPS endpoint in front of it that forwards to the loopback backend with a loopback Host header. Do not publish the unauthenticated library, disable certificate validation, or allow public access to the backend. Game launches, pairing, profile editing, imports, and save sync are outside this slice.
+Use HTTP only with a loopback development server; use device-trusted private HTTPS otherwise. Configure the server and bootstrap a test account as described in `../../docs/accounts.md`. Do not disable certificate validation or allow public access to the backend. Game launches, pairing, profile editing, imports, and save sync are outside this slice.
 
 ## Compile and validate
 
@@ -13,7 +13,9 @@ dotnet run --project apps/windows/validation/LogicChecks.csproj -c Release
 dotnet publish apps/windows/Games.App/Games.App.csproj -c Release -r win-x64
 ```
 
-Run `Games.exe` from the complete native publish directory. Confirm the folder includes `resources.pri`, `Microsoft.UI.Xaml.dll`, and the .NET runtime. Exercise startup without a server, then a populated, empty, and unreachable HTTPS catalog; check keyboard navigation, window drag/caption controls, and resize/DPI. Native launch and packaging are separate from compile checks.
+Run `Games.exe` from the complete native publish directory. Confirm the folder includes `resources.pri`, `Microsoft.UI.Xaml.dll`, and the .NET runtime. With synthetic accounts, check that startup and rejected sign-in never reveal the library or Settings; then sign in, exercise a populated, empty, and unreachable catalog, sign out, and verify that a protected `401` returns to the same cleared form. Check keyboard navigation, window drag/caption controls, and resize/DPI. Native launch and packaging are separate from compile checks.
+
+For the installed session check, leave a populated library idle with a short-lived fixture session. At the deadline the sign-in form must replace it without an input event. Separately switch to another window from Library and Settings, hold the `/api/v1/auth/session` reply, then return to Games. Only the checking message should be visible until a matching response restores the previous view. Repeat with a `401`, a mismatched response, and a disconnected server; sign-in should return with the old workspace cleared. Release delayed library and session replies after a local expiry and verify neither restores the old workspace.
 
 On the shared Linux/WSL development host, compile against the real WinUI/WinRT references without Windows manifest/PRI tooling:
 
@@ -26,7 +28,7 @@ dotnet build apps/windows/Games.App/Games.App.csproj -c Release \
   -p:PrepareForRunDependsOn=CopyFilesToOutputDirectory
 ```
 
-The Linux result is a compile-only `Games.dll`, not a launchable or installable distribution.
+The `account` argument to `LogicChecks` selects the synthetic account HTTP and stale-response checks. The Linux result is a compile-only `Games.dll`, not a launchable or installable distribution.
 
 ## Windows artwork
 

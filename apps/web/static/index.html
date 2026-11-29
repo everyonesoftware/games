@@ -9,7 +9,21 @@
   <script type="module" src="/app.js"></script>
 </head>
 <body>
-  <div class="shell">
+  <main id="sign-in" class="sign-in" aria-labelledby="sign-in-title">
+    <div class="panel">
+      <h1 id="sign-in-title" tabindex="-1">Sign in</h1>
+      <form id="login-form" class="stack" method="post">
+        <fieldset id="login-controls" class="stack" disabled>
+          <label>Username<input id="login-username" name="username" autocomplete="username" maxlength="64" required></label>
+          <label>Password<input id="login-password" name="password" type="password" autocomplete="current-password" required></label>
+          <button class="primary" type="submit">Sign in</button>
+        </fieldset>
+      </form>
+      <div class="status error notice" hidden><p id="login-notice" role="status"></p><button type="button" aria-label="Dismiss sign-in message">×</button></div>
+      <noscript><p>Games needs JavaScript to sign in.</p></noscript>
+    </div>
+  </main>
+  <div id="private-shell" class="shell" hidden>
     <aside class="rail">
       <div class="brand"><img class="mark" src="/favicon.svg" alt="" width="32" height="32">games<span class="brand-dot">.</span></div>
       <p class="rail-label">Games Server</p>
@@ -18,6 +32,7 @@
         <a href="#add-games">Add games</a>
         <a href="#settings">Settings</a>
       </nav>
+      <button id="logout" type="button">Sign out</button>
     </aside>
     <main>
       <section id="library" aria-labelledby="library-title">
@@ -28,6 +43,7 @@
           <div><label for="platform">Platform</label><select id="platform" disabled><option value="">All platforms</option><option value="snes">SNES</option><option value="psx">PlayStation</option><option value="gba">Game Boy Advance</option></select></div>
         </div>
         <p id="library-status" class="status" role="status">Loading library…</p>
+        <div class="status notice" hidden><p id="library-notice" role="status"></p><button type="button" aria-label="Dismiss library message">×</button></div>
         <ul id="games" class="games" aria-label="Games" hidden></ul>
       </section>
       <section id="add-games" aria-labelledby="add-games-title" hidden>
@@ -41,17 +57,15 @@
           <input id="upload-files" type="file" multiple hidden>
           <p class="muted">Choose standalone game files. For PlayStation CHDs, name a set <samp>Game (Disc 1).chd</samp>, <samp>Game (Disc 2).chd</samp>, and so on.</p>
         </div>
-        <div id="upload-notice" class="status error upload-notice" hidden>
+        <div class="status notice" hidden>
           <p id="upload-notice-text" role="status"></p>
-          <button id="dismiss-upload-notice" type="button" aria-label="Dismiss upload message">×</button>
+          <button type="button" aria-label="Dismiss upload message">×</button>
         </div>
         <section id="upload-review" class="panel" aria-labelledby="review-title" hidden>
           <h2 id="review-title" tabindex="-1">Review games</h2>
           <p class="muted">Only selected games will be sent. The server skips content it has already imported.</p>
-          <fieldset id="upload-controls" class="upload-controls" aria-label="Games and upload key">
+          <fieldset id="upload-controls" aria-label="Games to upload">
             <ul id="upload-rows" class="upload-rows" aria-label="Games to review"></ul>
-            <label class="upload-key">Upload key<input id="upload-key" type="password" autocomplete="off" maxlength="256" spellcheck="false" aria-describedby="upload-key-help"></label>
-            <small id="upload-key-help" class="muted">Get this key from your Games Server operator. It isn’t saved by Games.</small>
           </fieldset>
           <div class="upload-actions">
             <p id="upload-summary" class="muted" role="status"></p>
@@ -75,10 +89,25 @@
         <h1 id="settings-title" tabindex="-1">Settings</h1>
         <div class="panel">
           <div class="heading"><h2>Current Version: <span id="version">Checking…</span></h2><button id="check" type="button" disabled>Check for updates</button></div>
-          <p id="update-status" class="muted" role="status">No release channel is configured.</p>
+          <div class="status notice" hidden><p id="update-status" role="status"></p><button type="button" aria-label="Dismiss update message">×</button></div>
+        </div>
+        <div id="accounts-panel" class="panel" hidden>
+          <h2 id="accounts-title" tabindex="-1">Accounts</h2>
+          <form id="create-account" class="stack" method="post">
+            <fieldset id="create-controls" class="stack">
+              <legend>Create an account</legend>
+              <label>Username<input id="account-username" name="username" autocomplete="off" pattern="[A-Za-z0-9_\-]{3,64}" required></label>
+              <label>Password<input id="account-password" name="password" type="password" autocomplete="new-password" required></label>
+              <small class="muted">Use 3–64 letters, digits, hyphens or underscores for usernames, and 12–256 UTF-8 bytes for passwords.</small>
+              <label class="account-option"><input id="account-upload" name="canUpload" type="checkbox"> Allow uploads</label>
+              <button class="primary" type="submit">Create account</button>
+            </fieldset>
+          </form>
+          <div class="heading account-heading"><h3>Existing accounts</h3><button id="refresh-accounts" type="button">Refresh accounts</button></div>
+          <ul id="account-list" aria-label="Accounts"></ul>
+          <div class="status notice" hidden><p id="account-notice" role="status"></p><button type="button" aria-label="Dismiss account message">×</button></div>
         </div>
       </section>
-      <noscript><p class="panel">Games needs JavaScript to load your server library.</p></noscript>
     </main>
   </div>
 </body>

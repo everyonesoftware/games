@@ -5,6 +5,11 @@ using System.Xml.Linq;
 using Games.Core;
 
 if (args is ["library"] or []) await LibraryContract();
+if (args is ["account"] or [])
+{
+    await SignedOutClientContract();
+    await AccountChecks.RunAsync();
+}
 if (args is ["shell"] or []) ShellContract();
 if (args is ["icon"] or []) IconContract();
 if (args is ["updates"] or []) await UpdateChecks.RunAsync();
@@ -18,9 +23,19 @@ static void Require(bool condition, string failure)
     if (!condition) throw new Exception(failure);
 }
 
+static async Task SignedOutClientContract()
+{
+    var fixture = new Fixture();
+    using var http = new HttpClient(fixture);
+    var client = new LibraryClient(http);
+    await ExpectFailure<HttpRequestException>(() => client.ReadAsync(new Uri("https://library.example/")), "signed-out library read");
+    Require(fixture.LastUri is null, "A signed-out client made a protected request");
+}
+
 static async Task LibraryContract()
 {
-    Require(LibraryClient.ParseServer("http://localhost:8080") is null, "Plain HTTP accepted");
+    Require(LibraryClient.ParseServer("http://127.0.0.1:8080") is not null, "Loopback HTTP development origin was rejected");
+    Require(LibraryClient.ParseServer("http://games.example:8080") is null, "Non-loopback plain HTTP accepted");
     Require(LibraryClient.ParseServer("https://user@library.example/") is null, "URL credentials accepted");
     Require(LibraryClient.ParseServer("https://library.example/path") is null, "Unexpected base path accepted");
     var endpoint = LibraryClient.ParseServer(" https://library.example:8443/ ");
@@ -28,6 +43,7 @@ static async Task LibraryContract()
     var server = new Fixture();
     using var http = new HttpClient(server);
     var client = new LibraryClient(http);
+    await client.SignInAsync(endpoint!, "fixture-user", "fixture-password-only");
     var games = await client.ReadAsync(endpoint!);
     Require(games.SequenceEqual([new Game("s1", "One", "snes"), new Game("p2", "Two", "psx"), new Game("g3", "Three", "gba")]), "Library did not retain the exact records/order");
     Require(server.LastUri?.AbsoluteUri == "https://library.example:8443/api/v1/library", "Library route mismatch");
@@ -93,12 +109,28 @@ static void ShellContract()
     Require(File.Exists(file), "Embedded native shell is missing");
     var root = XDocument.Load(file).Root!;
     XNamespace x = "http://schemas.microsoft.com/winfx/2006/xaml";
+    var workspace = root.Descendants().SingleOrDefault(node => (string?)node.Attribute(x + "Name") == "SignedInWorkspace");
+    Require((string?)workspace?.Attribute("Visibility") == "Collapsed", "The native library and Settings must be hidden at startup");
+    var signIn = root.Descendants().SingleOrDefault(node => (string?)node.Attribute(x + "Name") == "SignInPage");
+    Require(signIn is not null && (string?)signIn.Attribute("Visibility") != "Collapsed" && signIn.Parent == workspace!.Parent,
+        "The native sign-in form must be visible outside the authenticated workspace");
+    var checking = root.Descendants().SingleOrDefault(node => (string?)node.Attribute(x + "Name") == "SessionStatus");
+    Require(checking is not null && (string?)checking.Attribute("Visibility") == "Collapsed" && checking.Parent == workspace!.Parent,
+        "The foreground placeholder must start hidden and live outside the private workspace");
+    foreach (var name in new[] { "LibraryNav", "SettingsNav", "Search", "GamesList", "LibraryPage", "SettingsPage", "SignOut" })
+        Require(workspace!.Descendants().Any(node => (string?)node.Attribute(x + "Name") == name), $"{name} escaped the account gate");
+    foreach (var (name, type) in new[] { ("ServerAddress", "TextBox"), ("Username", "TextBox"), ("Password", "PasswordBox"), ("SignIn", "Button") })
+        Require(signIn!.Descendants().Any(node => (string?)node.Attribute(x + "Name") == name && node.Name.LocalName == type), $"Missing sign-in control: {name}");
     var named = root.DescendantsAndSelf().Where(node => node.Attribute(x + "Name") != null)
         .ToDictionary(node => (string)node.Attribute(x + "Name")!, node => node.Name.LocalName);
     foreach (var (name, type) in new (string, string)[] { ("TitleBar", "Border"), ("GamesList", "ListView"), ("ServerAddress", "TextBox"), ("CheckUpdates", "Button"), ("DownloadUpdate", "Button"), ("RestartUpdate", "Button") })
         Require(named.TryGetValue(name, out string? actual) && actual == type, $"Missing native {type} {name}");
     Require(root.DescendantsAndSelf().All(node => node.Attribute(x + "Class") is null), "Runtime XAML has generated-code dependency");
     string window = File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "MainWindow.cs.txt"));
+    Require(window.Contains("Activated += OnActivated", StringComparison.Ordinal) &&
+        window.Contains("await active.Client.ReadAccountAsync", StringComparison.Ordinal), "Foreground activation must validate the retained session");
+    Require(window.Contains("sessionExpiryTimer.Tick +=", StringComparison.Ordinal) &&
+        window.Contains("active.Client.SessionTimeRemaining", StringComparison.Ordinal), "Idle expiry must run through the workspace guard");
     var lookups = System.Text.RegularExpressions.Regex.Matches(window, "C<(?<type>\\w+)>\\(\"(?<name>\\w+)\"\\)");
     Require(lookups.Count > 10, "Native control lookups were not inspected");
     foreach (System.Text.RegularExpressions.Match lookup in lookups)
@@ -139,6 +171,15 @@ sealed class Fixture : HttpMessageHandler
     protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
     {
         LastUri = request.RequestUri;
+        if (LastUri?.AbsolutePath == "/api/v1/auth/login")
+        {
+            var login = new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent(AccountChecks.AccountJson, Encoding.UTF8, "application/json")
+            };
+            login.Headers.Add("Set-Cookie", "games_session=fixture; Path=/api/v1; Secure; HttpOnly; SameSite=Strict");
+            return Task.FromResult(login);
+        }
         return Task.FromResult(new HttpResponseMessage(Status) { Content = new StringContent(Response, Encoding.UTF8, "application/json") });
     }
 }

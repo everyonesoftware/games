@@ -27,7 +27,19 @@
       <TextBlock Text="Games" VerticalAlignment="Center" FontWeight="SemiBold"/>
     </StackPanel>
   </Border>
-  <Grid Grid.Row="1">
+  <ScrollViewer x:Name="SignInPage" Grid.Row="1" HorizontalScrollMode="Disabled" VerticalScrollBarVisibility="Auto">
+    <StackPanel Margin="24,32" Spacing="14" MaxWidth="400">
+      <TextBlock Text="Sign in" FontSize="32" FontWeight="SemiBold" AutomationProperties.HeadingLevel="Level1"/>
+      <TextBox x:Name="ServerAddress" Header="Games Server URL" PlaceholderText="https://games.example" MaxLength="2048"/>
+      <TextBox x:Name="Username" Header="Username" MaxLength="64"/>
+      <PasswordBox x:Name="Password" Header="Password" MaxLength="256"/>
+      <Button x:Name="SignIn" Content="Sign in"/>
+      <TextBlock x:Name="SignInStatus" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite"/>
+    </StackPanel>
+  </ScrollViewer>
+  <TextBlock x:Name="SessionStatus" Grid.Row="1" Visibility="Collapsed" Text="Checking your Games session…"
+             HorizontalAlignment="Center" VerticalAlignment="Center" AutomationProperties.LiveSetting="Polite"/>
+  <Grid x:Name="SignedInWorkspace" Grid.Row="1" Visibility="Collapsed">
     <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
     <Grid Padding="12,16" Background="{ThemeResource RailBrush}" RowSpacing="8">
       <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
@@ -47,7 +59,7 @@
       </Grid>
       <StackPanel Grid.Row="1" Spacing="8">
         <TextBox x:Name="Search" PlaceholderText="Search games" AutomationProperties.Name="Search games" MaxLength="256"/>
-        <TextBlock x:Name="LibraryStatus" Text="Set a Games Server address in Settings to load your library." TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite"/>
+        <TextBlock x:Name="LibraryStatus" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite"/>
         <ProgressBar x:Name="LibraryProgress" IsIndeterminate="True" Visibility="Collapsed"/>
       </StackPanel>
       <ListView Grid.Row="2" x:Name="GamesList" SelectionMode="None" ItemTemplate="{StaticResource GameRow}" AutomationProperties.Name="Games library" Padding="0,0,12,0"/>
@@ -58,9 +70,9 @@
         <Border Background="{ThemeResource CardBrush}" Padding="16" CornerRadius="10">
           <StackPanel Spacing="10">
             <TextBlock Text="Games Server" FontSize="19" FontWeight="SemiBold" AutomationProperties.HeadingLevel="Level2"/>
-            <TextBox x:Name="ServerAddress" Header="HTTPS server address" PlaceholderText="https://games.example" MaxLength="2048"/>
-            <Button x:Name="ConnectServer" Content="Load library"/>
-            <TextBlock x:Name="ServerStatus" Text="No server connected." TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite"/>
+            <TextBlock x:Name="AccountName" TextWrapping="Wrap"/>
+            <TextBlock x:Name="ServerStatus" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite"/>
+            <Button x:Name="SignOut" Content="Sign out"/>
           </StackPanel>
         </Border>
         <Border Background="{ThemeResource CardBrush}" Padding="16" CornerRadius="10">

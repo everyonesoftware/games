@@ -24,6 +24,7 @@ body { margin: 0; }
 .brand-dot, .eyebrow { color: var(--accent); }
 .rail-label, .muted, .status { color: var(--muted); }
 .rail-label { margin: .8rem 0 1.5rem; font-size: .875rem; }
+#logout { margin-block-start: 1.25rem; }
 nav { display: flex; flex-direction: column; gap: .35rem; }
 nav a { text-decoration: none; padding: .55rem .8rem; color: var(--muted); border-radius: .45rem; }
 nav a:hover { background: var(--panel); }
@@ -44,6 +45,20 @@ button:disabled, input:disabled, select:disabled { opacity: .6; }
 .panel, .games li, .status { border: 1px solid var(--line); border-radius: .65rem; background: var(--panel); }
 .panel { padding: 1.25rem; margin-top: 1.5rem; }
 .panel p { margin: .75rem 0 0; }
+.sign-in { min-height: 100vh; width: 100%; display: grid; place-items: center; }
+.sign-in > .panel { width: min(100%, 26rem); margin: 0; }
+.stack { display: grid; gap: .85rem; }
+form.stack { margin-block-start: 1rem; }
+fieldset { border: 0; padding: 0; margin: 0; min-width: 0; }
+.stack legend { padding: 0; margin-block-end: .85rem; }
+.stack label:not(.account-option) { display: grid; gap: .25rem; }
+.stack input { min-width: 0; }
+.stack button { justify-self: start; }
+.account-option { display: inline-flex; align-items: center; gap: .5rem; }
+.account-option input { min-height: auto; width: 1.15rem; height: 1.15rem; margin: 0; accent-color: var(--accent); }
+.account-heading { margin-block-start: 1rem; }
+#account-list { padding: 0; list-style: none; }
+#account-list li { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .5rem 1rem; border-block-start: 1px solid var(--line); padding: .65rem 0; overflow-wrap: anywhere; }
 .status { padding: .75rem 1rem; margin: 1.25rem 0 .75rem; }
 .status.error { color: var(--warning); border-color: #775d41; }
 .games { padding: 0; margin: 0; display: grid; gap: .5rem; list-style: none; }
@@ -56,7 +71,7 @@ button:disabled, input:disabled, select:disabled { opacity: .6; }
 .upload-drop[data-active=true] { background: #26332b; border-color: var(--accent); }
 .upload-drop button { margin-top: 1rem; }
 .upload-drop samp { overflow-wrap: anywhere; }
-.upload-controls { border: 0; padding: 0; margin: 0; min-width: 0; }
+
 .upload-rows { padding: 0; list-style: none; }
 .upload-rows li { display: grid; grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr) minmax(0, .85fr); gap: .65rem; align-items: center; padding: .65rem 0; border-block-end: 1px solid var(--line); overflow-wrap: anywhere; }
 .upload-rows label { display: flex; gap: .5rem; align-items: baseline; }
@@ -65,14 +80,13 @@ button:disabled, input:disabled, select:disabled { opacity: .6; }
 .upload-rows input[type=checkbox] { min-height: auto; margin: 0; accent-color: var(--accent); flex: none; }
 .upload-badge { justify-self: start; font-size: .82rem; color: var(--muted); }
 .upload-badge[data-warning=true] { color: var(--warning); }
-.upload-key { display: grid; gap: .25rem; width: min(100%, 25rem); }
-.upload-key input { min-width: 0; }
+
 .upload-actions { display: flex; flex-wrap: wrap; align-items: center; gap: .75rem; margin-top: 1rem; }
 .upload-actions p { margin: 0; }
 button.primary { background: var(--accent); color: #17241b; font-weight: 700; }
-.upload-notice { display: flex; gap: .75rem; align-items: center; justify-content: space-between; }
-.upload-notice p { margin: 0; }
-.upload-notice button { flex: none; min-width: 2.75rem; }
+.notice { display: flex; gap: .75rem; align-items: center; justify-content: space-between; }
+.notice p { margin: 0; overflow-wrap: anywhere; }
+.notice button { flex: none; min-width: 2.75rem; font-size: 1.25rem; line-height: 1; }
 .upload-transfer progress { width: min(100%, 30rem); accent-color: var(--accent); }
 #upload-result a { display: inline-block; color: var(--accent); margin-top: .75rem; }
 #upload-added li { overflow-wrap: anywhere; }
@@ -80,6 +94,7 @@ button.primary { background: var(--accent); color: #17241b; font-weight: 700; }
   .shell { display: block; }
   .rail { border-inline-end: 0; border-bottom: 1px solid var(--line); display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .5rem; padding: .6rem 1rem; }
   .rail-label { display: none; }
+  #logout { margin-block-start: 0; }
   nav { flex-direction: row; flex-wrap: wrap; }
 }
 @media (max-width: 28rem) {

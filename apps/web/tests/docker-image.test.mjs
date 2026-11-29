@@ -27,6 +27,9 @@ test('staging reloads the saved image before smoke, retries a reset, and records
   let healthRequests = 0;
   let committed = false;
   const uploadStatuses = [];
+  let canUpload = false;
+  let logins = 0;
+  const sessions = new Map();
   let server;
   try {
     const id = createHash('sha256').update('Smoke_Test.SFC').digest('hex');
@@ -45,9 +48,38 @@ test('staging reloads the saved image before smoke, retries a reset, and records
         if (++healthRequests === 1) return req.socket.resetAndDestroy();
         return res.end('{"status":"ok"}');
       }
-      if (req.url === '/api/v1/library') return res.end(JSON.stringify({ games: committed ? [loose, uploaded] : [loose] }));
+      const account = req.headers.cookie?.split('games_session=')[1];
+      const binding = req.headers['x-games-session'];
+      if (req.url === '/api/v1/auth/login') {
+        let body = '';
+        return req.setEncoding('utf8').on('data', (chunk) => { body += chunk; }).on('end', () => {
+          const { username, password } = JSON.parse(body);
+          assert.ok(password.length >= 12);
+          assert.equal(req.headers['x-games-request'], '1');
+          logins++;
+          const sessionId = Buffer.alloc(32, logins).toString('base64url');
+          sessions.set(username, sessionId);
+          res.setHeader('Set-Cookie', `games_session=${username}; Path=/api/v1; HttpOnly`);
+          res.end(JSON.stringify({ username, admin: username === 'admin', canUpload, sessionId, expiresAt: '2099-01-01T00:00:00Z' }));
+        });
+      }
+      if (req.url.startsWith('/api/v1/accounts')) {
+        if (!binding || binding !== sessions.get(account)) return res.writeHead(401).end('{}');
+        assert.equal(account, 'admin');
+        assert.equal(req.headers['x-games-request'], '1');
+        let body = '';
+        return req.setEncoding('utf8').on('data', (chunk) => { body += chunk; }).on('end', () => {
+          canUpload = JSON.parse(body).canUpload;
+          res.writeHead(req.method === 'POST' ? 201 : 200).end(JSON.stringify({ username: 'reader', admin: false, canUpload }));
+        });
+      }
+      if (req.url === '/api/v1/library') {
+        if (!account) return res.writeHead(401).end('{}');
+        return res.end(JSON.stringify({ games: committed ? [loose, uploaded] : [loose] }));
+      }
       if (req.url === '/api/v1/imports' && req.method === 'POST') {
-        const status = committed ? 403 : req.headers.authorization?.startsWith('Bearer ') ? 201 : 401;
+        assert.equal(req.headers['x-games-request'], '1');
+        const status = !account || !binding || binding !== sessions.get(account) ? 401 : canUpload ? 201 : 403;
         uploadStatuses.push(status);
         return req.setEncoding('utf8').on('data', () => {}).on('end', () => {
           if (status === 201) committed = true;
@@ -78,16 +110,16 @@ case "$1 $2" in
   'image load') [[ ! -e $state && $(gzip -dc -- "\${!#}") == 'test archive' ]]; printf 'loaded' > "$state" ;;
   'network create') printf 'network-id\\n' ;;
   'network rm') touch "$TMPDIR/network-removed" ;;
-  'volume create') printf 'volume-id\\n' ;;
-  'volume rm') [[ "$3" == volume-id ]]; touch "$TMPDIR/volume-removed" ;;
+  'volume create') printf '%s-id\\n' "\${3##*-}" ;;
+  'volume rm') [[ "$3" == imports-id || "$3" == accounts-id ]]; touch "$TMPDIR/$3-removed" ;;
   'container rm') touch "$TMPDIR/container-removed" ;;
   'container exec'|'container logs') ;;
   'container port') printf '127.0.0.1:%s\\n' "$TEST_PORT" ;;
   'container run')
     [[ $(<"$state") == loaded && "\${!#}" == "$EXPECTED_IMAGE" ]]
-    [[ "$*" == *'target=/library,readonly'* && "$*" == *'type=volume,source=volume-id,target=/imports'* ]]
-    if [[ ! -e $TMPDIR/container-removed ]]; then [[ -n $GAMES_UPLOAD_TOKEN ]];
-    else [[ ! -v GAMES_UPLOAD_TOKEN ]]; fi
+    [[ "$*" == *'target=/library,readonly'* && "$*" == *'type=volume,source=imports-id,target=/imports'* && "$*" == *'type=volume,source=accounts-id,target=/accounts'* ]]
+    if [[ ! -e $TMPDIR/container-removed ]]; then [[ "$*" == *'GAMES_ADMIN_PASSWORD_FILE='* ]];
+    else [[ "$*" != *'GAMES_ADMIN_PASSWORD_FILE='* ]]; fi
     printf 'container-id\\n' ;;
   *) printf 'Unexpected Docker command: %s\\n' "$*" >&2; exit 1 ;;
 esac
@@ -104,8 +136,9 @@ esac
     const [status] = await once(child, 'close');
     assert.equal(status, 0, stderr);
     assert.equal(healthRequests, 3);
-    assert.deepEqual(uploadStatuses, [401, 201, 403]);
-    assert.deepEqual((await readdir(temp)).sort(), ['bin', 'container-removed', 'network-removed', 'out', 'volume-removed']);
+    assert.equal(logins, 3);
+    assert.deepEqual(uploadStatuses, [401, 403, 201, 403]);
+    assert.deepEqual((await readdir(temp)).sort(), ['accounts-id-removed', 'bin', 'container-removed', 'imports-id-removed', 'network-removed', 'out']);
     assert.deepEqual((await readdir(out)).sort(), ['image.tar.gz', 'web.json']);
     const archive = await readFile(join(out, 'image.tar.gz'));
     assert.equal(gunzipSync(archive).toString(), 'test archive');

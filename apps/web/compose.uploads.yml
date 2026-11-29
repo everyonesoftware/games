@@ -3,7 +3,6 @@ services:
   games:
     environment:
       GAMES_IMPORT_DIR: /imports
-      GAMES_UPLOAD_TOKEN: "${GAMES_UPLOAD_TOKEN:-}"
     volumes:
       - type: bind
         source: ${GAMES_UPLOAD_DIR:?Set the dedicated upload directory}

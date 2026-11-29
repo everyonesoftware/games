@@ -1,5 +1,4 @@
 using System.Net;
-using System.Net.Http.Headers;
 using System.Text.Json;
 
 namespace Games.Core;
@@ -12,20 +11,27 @@ public sealed record Game(string Id, string Title, string Platform)
     };
 }
 
-public sealed class LibraryClient(HttpClient http)
+public sealed partial class LibraryClient
 {
     private const int MaxCatalogBytes = 1024 * 1024;
     private const int MaxGames = 2000;
 
     public static Uri? ParseServer(string? text) =>
-        Uri.TryCreate(text?.Trim(), UriKind.Absolute, out var uri) && IsHttps(uri) && uri.AbsolutePath == "/" ? uri : null;
+        Uri.TryCreate(text?.Trim(), UriKind.Absolute, out var uri) && IsServerOrigin(uri) ? uri : null;
 
     internal static bool IsHttps(Uri uri) => uri.IsAbsoluteUri && uri.Scheme == Uri.UriSchemeHttps &&
         uri.Host.Length > 0 && uri.UserInfo.Length == 0 && uri.Query.Length == 0 && uri.Fragment.Length == 0;
 
+    private static bool IsServerOrigin(Uri uri) => uri.IsAbsoluteUri && uri.AbsolutePath == "/" &&
+        (IsHttps(uri) || (uri.Scheme == Uri.UriSchemeHttp && uri.IsLoopback &&
+            (uri.Host.Equals("localhost", StringComparison.OrdinalIgnoreCase) ||
+                uri.HostNameType is UriHostNameType.IPv4 or UriHostNameType.IPv6) &&
+            uri.UserInfo.Length == 0 && uri.Query.Length == 0 && uri.Fragment.Length == 0));
+
     public async Task<IReadOnlyList<Game>> ReadAsync(Uri server, CancellationToken cancellationToken = default)
     {
-        using var json = await GetAsync(server, "/api/v1/library", MaxCatalogBytes, cancellationToken).ConfigureAwait(false);
+        var session = RequireSession(server);
+        using var json = await GetAsync(session, "/api/v1/library", MaxCatalogBytes, cancellationToken).ConfigureAwait(false);
         if (json.RootElement.ValueKind != JsonValueKind.Object ||
             !json.RootElement.TryGetProperty("games", out var games) || games.ValueKind != JsonValueKind.Array)
             throw new InvalidDataException("Expected a games array.");
@@ -43,14 +49,19 @@ public sealed class LibraryClient(HttpClient http)
                 throw new InvalidDataException("Duplicate ID or unsupported platform.");
             results.Add(new Game(id, title, platform));
         }
+        EnsureCurrentSession(session, cancellationToken);
         return results.AsReadOnly();
     }
 
     public async Task<Version> ReadVersionAsync(Uri server, CancellationToken cancellationToken = default)
     {
-        using var json = await GetAsync(server, "/api/v1/version", 4096, cancellationToken).ConfigureAwait(false);
+        var session = RequireSession(server);
+        using var json = await GetAsync(session, "/api/v1/version", 4096, cancellationToken).ConfigureAwait(false);
         if (Version.TryParse(ReadString(json.RootElement, "version"), out var version) && version.Build >= 0 && version.Revision < 0)
+        {
+            EnsureCurrentSession(session, cancellationToken);
             return version;
+        }
         throw new InvalidDataException("Invalid Games Server version.");
     }
 
@@ -67,19 +78,26 @@ public sealed class LibraryClient(HttpClient http)
         throw new InvalidDataException("Missing or invalid server text.");
     }
 
-    private async Task<JsonDocument> GetAsync(Uri server, string path, int maxBytes, CancellationToken cancellationToken)
+    private async Task<JsonDocument> GetAsync(Credentials session, string path, int maxBytes, CancellationToken cancellationToken)
     {
-        if (!IsHttps(server) || server.AbsolutePath != "/") throw new ArgumentException("An HTTPS server origin is required.", nameof(server));
-        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        deadline.CancelAfter(TimeSpan.FromSeconds(15));
-        using var request = new HttpRequestMessage(HttpMethod.Get, new Uri(server, path));
-        request.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/json"));
+        using var deadline = Deadline(cancellationToken);
+        EnsureCurrentSession(session, deadline.Token);
+        using var request = CreateRequest(HttpMethod.Get, session.Server, path, session);
         using var response = await http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, deadline.Token).ConfigureAwait(false);
-        if (response.StatusCode != HttpStatusCode.OK)
-            throw new HttpRequestException("Games Server did not return OK.", null, response.StatusCode);
+        deadline.Token.ThrowIfCancellationRequested();
+        if (response.StatusCode == HttpStatusCode.Unauthorized) ClearSession();
+        EnsureStatus(response, HttpStatusCode.OK);
+        var json = await ReadJsonAsync(response, maxBytes, deadline.Token).ConfigureAwait(false);
+        try { EnsureCurrentSession(session, deadline.Token); }
+        catch { json.Dispose(); throw; }
+        return json;
+    }
+
+    private static async Task<JsonDocument> ReadJsonAsync(HttpResponseMessage response, int maxBytes, CancellationToken token)
+    {
         if (response.Content.Headers.ContentType?.MediaType is not { } mediaType || !mediaType.Equals("application/json", StringComparison.OrdinalIgnoreCase))
             throw new InvalidDataException("Expected server JSON.");
-        using var data = await BoundedHttp.ReadAsync(response.Content, maxBytes, deadline.Token).ConfigureAwait(false);
+        using var data = await BoundedHttp.ReadAsync(response.Content, maxBytes, token).ConfigureAwait(false);
         try { return JsonDocument.Parse(data); }
         catch (JsonException) { throw new InvalidDataException("Malformed server JSON."); }
     }

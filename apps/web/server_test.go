@@ -12,8 +12,9 @@ import (
 )
 
 func TestLibrary(t *testing.T) {
+	authFixture(t)
 	dir := t.TempDir()
-	h := application(dir)
+	h := asFixtureAdmin(t, application(dir))
 	read := func() []map[string]string {
 		t.Helper()
 		r := request(h, "GET", "/api/v1/library", "localhost:8080")
@@ -51,13 +52,14 @@ func TestLibrary(t *testing.T) {
 }
 
 func TestCatalogOutsideNativeBoundsFailsRatherThanTruncating(t *testing.T) {
+	authFixture(t)
 	dir := t.TempDir()
 	for i := 0; i < 2001; i++ {
 		if err := os.WriteFile(filepath.Join(dir, fmt.Sprintf("game-%04d.sfc", i)), nil, 0600); err != nil {
 			t.Fatal(err)
 		}
 	}
-	r := request(application(dir), "GET", "/api/v1/library", "localhost")
+	r := request(asFixtureAdmin(t, application(dir)), "GET", "/api/v1/library", "localhost")
 	if r.Code != 503 {
 		t.Fatalf("expected 503 for an oversized catalog, got %d", r.Code)
 	}
@@ -76,7 +78,8 @@ func TestCatalogNormalizesTitleForNativeClients(t *testing.T) {
 }
 
 func TestUnavailableLibraryIsNotEmpty(t *testing.T) {
-	h := application(filepath.Join(t.TempDir(), "missing"))
+	authFixture(t)
+	h := asFixtureAdmin(t, application(filepath.Join(t.TempDir(), "missing")))
 	r := request(h, "GET", "/api/v1/library", "127.0.0.1:8080")
 	if r.Code != 503 || !strings.Contains(r.Body.String(), `"library_unavailable"`) || strings.Contains(r.Body.String(), "missing") {
 		t.Fatalf("wrong error response: %d %s", r.Code, r.Body)
@@ -84,6 +87,8 @@ func TestUnavailableLibraryIsNotEmpty(t *testing.T) {
 }
 
 func TestGamesGamepadFavicon(t *testing.T) {
+	t.Setenv("GAMES_AUTH_DIR", "")
+	t.Setenv("GAMES_ALLOWED_HOST", "")
 	r := request(application(t.TempDir()), "GET", "/favicon.svg", "localhost")
 	if r.Code != http.StatusOK || r.Header().Get("Content-Type") != "image/svg+xml" ||
 		!strings.Contains(r.Body.String(), "Games — Gamepad") {
@@ -92,7 +97,8 @@ func TestGamesGamepadFavicon(t *testing.T) {
 }
 
 func TestRoutesAndLocalHostBoundary(t *testing.T) {
-	h := application(t.TempDir())
+	authFixture(t)
+	h := asFixtureAdmin(t, application(t.TempDir()))
 	for _, tc := range []struct {
 		method, path, host string
 		status             int
@@ -120,9 +126,10 @@ func TestRoutesAndLocalHostBoundary(t *testing.T) {
 }
 
 func TestConfiguredTailnetHost(t *testing.T) {
+	authFixture(t)
 	const hostname = "games.example-tailnet.ts.net"
 	t.Setenv("GAMES_ALLOWED_HOST", hostname)
-	h := application(t.TempDir())
+	h := asFixtureAdmin(t, application(t.TempDir()))
 	for _, tc := range []struct {
 		path, host, body string
 		status           int
@@ -147,6 +154,7 @@ func TestConfiguredTailnetHost(t *testing.T) {
 }
 
 func TestTailnetHostRequiresExplicitConfiguration(t *testing.T) {
+	t.Setenv("GAMES_AUTH_DIR", "")
 	t.Setenv("GAMES_ALLOWED_HOST", "")
 	r := request(application(t.TempDir()), "GET", "/", "games.example-tailnet.ts.net")
 	if r.Code != 403 {

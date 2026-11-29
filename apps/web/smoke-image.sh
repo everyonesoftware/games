@@ -15,7 +15,7 @@ if [[ $metadata != "https://github.com/everyonesoftware/games $source_sha $versi
 fi
 
 temp=$(mktemp -d "${TMPDIR:-/tmp}/games-smoke.XXXXXXXX")
-network= container= volume=
+network= container= volume= accounts=
 cleanup() {
   local status=$?
   trap - EXIT
@@ -28,6 +28,7 @@ cleanup() {
   fi
   if [[ -n $network ]]; then docker network rm "$network" >/dev/null || status=1; fi
   if [[ -n $volume ]]; then docker volume rm "$volume" >/dev/null || status=1; fi
+  if [[ -n $accounts ]]; then docker volume rm "$accounts" >/dev/null || status=1; fi
   rm -rf -- "$temp" || status=1
   exit "$status"
 }
@@ -41,10 +42,18 @@ fixture=Smoke_Test.SFC
 printf 'Not ROM data\n' >"$temp/library/$fixture"
 printf 'Unsupported file\n' >"$temp/library/Ignored.txt"
 network=$(docker network create --driver bridge "${temp##*/}")
-volume=$(docker volume create "${temp##*/}")
-GAMES_UPLOAD_TOKEN=$(< /proc/sys/kernel/random/uuid)
-export GAMES_UPLOAD_TOKEN
+volume=$(docker volume create "${temp##*/}-imports")
+accounts=$(docker volume create "${temp##*/}-accounts")
+admin_password=$(< /proc/sys/kernel/random/uuid)
+reader_password=$(< /proc/sys/kernel/random/uuid)
+printf '%s\n' "$admin_password" >"$temp/bootstrap"
+# The parent temp directory is private; the isolated packaged UID can read the bind file.
+chmod 444 "$temp/bootstrap"
+bootstrap=(--env GAMES_ADMIN_USERNAME=admin --env GAMES_ADMIN_PASSWORD_FILE=/bootstrap-password
+  --mount "type=bind,source=$temp/bootstrap,target=/bootstrap-password,readonly")
 request=(curl --disable --noproxy '*' --silent --show-error --max-time 5)
+mutation=(-H 'X-Games-Request: 1')
+json=(-H 'Content-Type: application/json')
 
 expect() {
   if [[ $2 != "$3" ]]; then
@@ -56,8 +65,9 @@ expect() {
 start() {
   container=$(docker container run --detach --pull never --cidfile "$temp/cid" --network "$network" \
     --publish '127.0.0.1::8080' --read-only --cap-drop ALL --security-opt no-new-privileges:true \
-    --env GAMES_IMPORT_DIR=/imports --env GAMES_UPLOAD_TOKEN \
+    --env GAMES_IMPORT_DIR=/imports --env GAMES_AUTH_DIR=/accounts "${bootstrap[@]}" \
     --mount "type=bind,source=$temp/library,target=/library,readonly" \
+    --mount "type=volume,source=$accounts,target=/accounts" \
     --mount "type=volume,source=$volume,target=/imports" -- "$image")
   address=$(docker container port "$container" 8080/tcp)
   [[ $address =~ ^127\.0\.0\.1:[0-9]+$ ]] || { printf 'Unexpected port mapping: %s\n' "$address" >&2; exit 1; }
@@ -68,11 +78,29 @@ start() {
   docker container exec "$container" /games -healthcheck
 }
 
+login() {
+  local user=$1 password=$2 response
+  local id_pattern='"sessionId"[[:space:]]*:[[:space:]]*"([A-Za-z0-9_-]{43})"'
+  response=$(printf '{"username":"%s","password":"%s"}' "$user" "$password" | \
+    "${request[@]}" --fail "${mutation[@]}" "${json[@]}" --cookie-jar "$temp/$user.cookies" \
+      --data-binary @- "$base/api/v1/auth/login") || return
+  [[ $response =~ $id_pattern ]] || { printf 'Missing Games session ID for %s\n' "$user" >&2; return 1; }
+  printf '%s' "${BASH_REMATCH[1]}"
+}
+
 start
-served_version=$("${request[@]}" --fail "$base/api/v1/version")
+expect 'Anonymous catalog' "$("${request[@]}" -o /dev/null -w '%{http_code}' "$base/api/v1/library")" 401
+admin_session=$(login admin "$admin_password")
+admin=(--cookie "$temp/admin.cookies" -H "X-Games-Session: $admin_session")
+printf '{"username":"reader","password":"%s","canUpload":false}' "$reader_password" | \
+  "${request[@]}" --fail "${admin[@]}" "${mutation[@]}" "${json[@]}" \
+    --data-binary @- "$base/api/v1/accounts" >/dev/null
+reader_session=$(login reader "$reader_password")
+reader=(--cookie "$temp/reader.cookies" -H "X-Games-Session: $reader_session")
+served_version=$("${request[@]}" --fail "${reader[@]}" "$base/api/v1/version")
 expect /api/v1/version "$served_version" "{\"version\":\"$version\"}"
 id=$(printf '%s' "$fixture" | sha256sum)
-catalog=$("${request[@]}" --fail "$base/api/v1/library")
+catalog=$("${request[@]}" --fail "${reader[@]}" "$base/api/v1/library")
 expect /api/v1/library "$catalog" "{\"games\":[{\"id\":\"${id%% *}\",\"title\":\"Smoke Test\",\"platform\":\"snes\"}]}"
 file_status=$("${request[@]}" --output /dev/null --write-out '%{http_code}' "$base/$fixture")
 expect "game file HTTP status" "$file_status" 404
@@ -84,19 +112,30 @@ for asset in app.js upload.js styles.css favicon.svg; do
 done
 printf 'Synthetic upload smoke bytes\n' >"$temp/upload.gba"
 manifest='{"games":[{"title":"Upload Smoke","platform":"gba","files":["upload.gba"]}]}'
-upload=(--form-string "manifest=$manifest" --form "file=@$temp/upload.gba")
+upload=("${mutation[@]}" --form-string "manifest=$manifest" --form "file=@$temp/upload.gba")
 unauthorized=$("${request[@]}" --output /dev/null --write-out '%{http_code}' "${upload[@]}" "$base/api/v1/imports")
 expect 'Unauthorized upload' "$unauthorized" 401
-receipt=$("${request[@]}" --fail -H "Authorization: Bearer $GAMES_UPLOAD_TOKEN" "${upload[@]}" "$base/api/v1/imports")
+upload_status() {
+  "${request[@]}" --output /dev/null --write-out '%{http_code}' "${reader[@]}" "${upload[@]}" "$base/api/v1/imports"
+}
+grant() {
+  "${request[@]}" --fail "${admin[@]}" "${mutation[@]}" "${json[@]}" \
+    --request PATCH --data "{\"canUpload\":$1}" "$base/api/v1/accounts/reader" >/dev/null
+}
+expect 'Read-only account upload' "$(upload_status)" 403
+grant true
+receipt=$("${request[@]}" --fail "${reader[@]}" "${upload[@]}" "$base/api/v1/imports")
 [[ $receipt == *'"title":"Upload Smoke","platform":"gba"'* && $receipt == *'"skipped":0}' ]] || { printf 'Missing upload receipt\n' >&2; exit 1; }
-uploaded=$("${request[@]}" --fail "$base/api/v1/library")
+uploaded=$("${request[@]}" --fail "${reader[@]}" "$base/api/v1/library")
 [[ $uploaded == *'"title":"Upload Smoke","platform":"gba"'* && $uploaded == *'"title":"Smoke Test","platform":"snes"'* ]] || { printf 'Missing uploaded or original library record\n' >&2; exit 1; }
+grant false
 docker container rm -f "$container" >/dev/null
 container=
 rm -f -- "$temp/cid"
-unset GAMES_UPLOAD_TOKEN  # The next process can still read imports with writes disabled.
+bootstrap=()
 start
-expect 'Catalog after container recreation' "$("${request[@]}" --fail "$base/api/v1/library")" "$uploaded"
-disabled=$("${request[@]}" --output /dev/null --write-out '%{http_code}' "${upload[@]}" "$base/api/v1/imports")
-expect 'Upload after disabling writes' "$disabled" 403
+reader_session=$(login reader "$reader_password")
+reader=(--cookie "$temp/reader.cookies" -H "X-Games-Session: $reader_session")
+expect 'Catalog after container recreation' "$("${request[@]}" --fail "${reader[@]}" "$base/api/v1/library")" "$uploaded"
+expect 'Upload after revoking permission and recreating' "$(upload_status)" 403
 printf 'Games image smoke passed: %s\n' "$image"

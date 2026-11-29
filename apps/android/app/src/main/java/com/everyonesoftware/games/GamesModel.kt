@@ -1,71 +1,49 @@
 package com.everyonesoftware.games
 
 import android.app.Application
+import android.os.SystemClock
+import androidx.core.content.edit
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 
-sealed interface Catalog {
-    data object Disconnected : Catalog
-    data object Loading : Catalog
-    data object Failed : Catalog
-    data class Ready(val games: List<Game>) : Catalog
-}
-
 class GamesModel(app: Application) : AndroidViewModel(app) {
-    private val network = GamesNetwork()
+    private val updateNetwork = GamesNetwork()
     private val preferences = app.getSharedPreferences("games", 0)
-    private val catalogState = MutableStateFlow<Catalog>(Catalog.Disconnected)
-    val catalog = catalogState.asStateFlow()
     private val updateState = MutableStateFlow<UpdateStatus>(UpdateStatus.Unavailable)
     val update = updateState.asStateFlow()
-    private var libraryJob: Job? = null
     var server: String = preferences.getString("server", "").orEmpty()
         private set
-    var started = false
-        private set
+    private val gate = GamesAccountGate(GamesNetwork(elapsed = SystemClock::elapsedRealtime), viewModelScope) { origin ->
+        server = origin.toString().removeSuffix("/")
+        preferences.edit { putString("server", server) }
+    }
+    internal val screen = gate.screen
+    private var started = false
 
     fun start() {
         if (started) return
         started = true
-        refresh()
         checkForUpdates()
     }
 
-    fun setServer(value: String) {
-        val url = libraryUrl(value) ?: return
-        server = url.newBuilder().encodedPath("/").build().toString().removeSuffix("/")
-        preferences.edit().putString("server", server).apply()
-        refresh()
-    }
+    internal fun signIn(origin: HttpUrl, username: String, password: String) = gate.signIn(origin, username, password)
+    internal fun enterForeground() = gate.enterForeground()
+    internal fun leaveForeground() = gate.leaveForeground()
+    internal fun canShowPrivate() = gate.canShowPrivate()
+    fun refresh() = gate.refresh()
+    fun signOut() = gate.signOut()
 
-    fun disconnect() {
-        libraryJob?.cancel()
-        server = ""
-        preferences.edit().remove("server").apply()
-        catalogState.value = Catalog.Disconnected
-    }
-
-    fun refresh() {
-        val url = libraryUrl(server) ?: return
-        libraryJob?.cancel()
-        catalogState.value = Catalog.Loading
-        libraryJob = viewModelScope.launch {
-            catalogState.value = try {
-                Catalog.Ready(withContext(Dispatchers.IO) { network.library(url) })
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (_: Exception) {
-                Catalog.Failed
-            }
-        }
+    override fun onCleared() {
+        gate.close()
+        super.onCleared()
     }
 
     fun checkForUpdates() {
@@ -74,7 +52,7 @@ class GamesModel(app: Application) : AndroidViewModel(app) {
         updateState.value = UpdateStatus.Checking
         viewModelScope.launch {
             updateState.value = try {
-                withContext(Dispatchers.IO) { network.update(feed, BuildConfig.APPLICATION_ID, BuildConfig.VERSION_CODE) }
+                withContext(Dispatchers.IO) { updateNetwork.update(feed, BuildConfig.APPLICATION_ID, BuildConfig.VERSION_CODE) }
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: Exception) {

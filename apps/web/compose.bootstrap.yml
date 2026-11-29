@@ -1,0 +1,13 @@
+# First startup only. Recreate without this overlay after verifying the admin login.
+services:
+  games:
+    environment:
+      GAMES_ADMIN_USERNAME: "${GAMES_ADMIN_USERNAME:-admin}"
+      GAMES_ADMIN_PASSWORD_FILE: /bootstrap-password
+    volumes:
+      - type: bind
+        source: ${GAMES_BOOTSTRAP_PASSWORD_PATH:?Set the absolute path to the admin password file}
+        target: /bootstrap-password
+        read_only: true
+        bind:
+          create_host_path: false

@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
+import { randomBytes } from 'node:crypto';
 import { mkdtemp, mkdir, rename, rm, symlink, writeFile } from 'node:fs/promises';
 import { createServer as createHTTPServer, get } from 'node:http';
 import { createServer } from 'node:net';
@@ -21,13 +22,21 @@ try {
   await mkdir(library);
   const imports = join(temp, 'imports');
   await mkdir(imports);
-  const uploadKey = 'synthetic-browser-upload-key-001';
+  const admin = 'browser-admin';
+  const regular = 'browser-reader';
+  const adminPassword = randomBytes(24).toString('hex');
+  const regularPassword = randomBytes(24).toString('hex');
+  const adminPasswordFile = join(temp, 'admin-password');
+  await writeFile(adminPasswordFile, `${adminPassword}\n`, { mode: 0o600 });
   const listener = createServer().listen(0, '127.0.0.1');
   await once(listener, 'listening');
   const { port } = listener.address();
   await new Promise((done, reject) => listener.close((error) => error ? reject(error) : done()));
   const base = `http://127.0.0.1:${port}`;
-  server = spawn(resolve(executable), ['-listen', `127.0.0.1:${port}`, '-library', library], { stdio: 'inherit', env: { ...process.env, GAMES_IMPORT_DIR: imports, GAMES_UPLOAD_TOKEN: uploadKey } });
+  server = spawn(resolve(executable), ['-listen', `127.0.0.1:${port}`, '-library', library], {
+    stdio: 'inherit', env: { ...process.env, GAMES_IMPORT_DIR: imports, GAMES_AUTH_DIR: join(temp, 'accounts'),
+      GAMES_ADMIN_USERNAME: admin, GAMES_ADMIN_PASSWORD_FILE: adminPasswordFile },
+  });
   let spawnError;
   server.on('error', (error) => { spawnError = error; });
   let ready = false;
@@ -44,8 +53,159 @@ try {
   page.setDefaultTimeout(8000);
   const errors = [];
   page.on('pageerror', (error) => errors.push(error.message));
-  await page.goto(base);
+  const adminReads = new Map();
+  page.on('request', (request) => {
+    const path = new URL(request.url()).pathname;
+    if (request.method() === 'GET' && /^\/api\/v1\/(library|version|imports|accounts)$/.test(path)) {
+      adminReads.set(path, request);
+    }
+  });
+  const assertSignedOut = async (target) => {
+    await target.getByRole('heading', { name: 'Sign in' }).waitFor({ timeout: 2500 });
+    assert.deepEqual(await target.getByRole('heading', { level: 1 }).allTextContents(), ['Sign in']);
+    assert.equal(await target.getByRole('navigation').count(), 0);
+    assert.equal(await target.getByRole('searchbox').count(), 0);
+  };
+  const authHeaders = { 'X-Games-Request': '1' };
+  const bindingHeaders = async (target) => {
+    const response = await target.request.get(`${base}/api/v1/auth/session`);
+    assert.equal(response.status(), 200);
+    const {sessionId} = await response.json();
+    assert.match(sessionId, /^[A-Za-z0-9_-]{43}$/);
+    return { ...authHeaders, 'X-Games-Session': sessionId };
+  };
+  const submitLogin = async (target, username, password) => {
+    const form = target.locator('#login-form');
+    await form.getByLabel('Username', { exact: true }).fill(username);
+    await form.getByLabel('Password', { exact: true }).fill(password);
+    const reply = target.waitForResponse((response) => response.url().endsWith('/api/v1/auth/login'));
+    await target.getByRole('button', { name: 'Sign in' }).click();
+    return (await reply).status();
+  };
+
+  const expires = await browser.newPage();
+  expires.on('pageerror', (error) => errors.push(error.message));
+  try {
+    const start = new Date('2030-01-01T00:00:00Z');
+    await expires.clock.install({ time: start });
+    await expires.route('**/api/v1/auth/session', (route) => route.fulfill({ status: 200, json: {
+      username: 'expiry-reader', admin: false, canUpload: false, sessionId: 'e'.repeat(43), expiresAt: '2030-01-01T00:01:00Z',
+    } }));
+    await expires.route('**/api/v1/library', (route) => route.fulfill({ status: 200, json: {
+      games: [{ id: 'expiry-game', title: 'Private expiry game', platform: 'gba' }],
+    } }));
+    await expires.route('**/api/v1/version', (route) => route.fulfill({ status: 200, json: { version: '0.1.0' } }));
+    await expires.goto(base);
+    await expires.getByText('Private expiry game', { exact: true }).waitFor({ timeout: 3000 });
+    await expires.clock.fastForward('01:01');
+    await assertSignedOut(expires);
+    assert.equal(await expires.locator('#games li').count(), 0);
+    console.log('Chromium PASS: expiry deadline clears the private workspace without user input.');
+  } finally {
+    await expires.close();
+  }
+
+  // Keep the replacement tab signed out so it can sign in explicitly, even
+  // though both tabs will share the same cookie jar.
+  const peerContext = await browser.newContext();
+  const stale = await peerContext.newPage();
+  const replacement = await peerContext.newPage();
+  for (const target of [stale, replacement]) target.on('pageerror', (error) => errors.push(error.message));
+  try {
+    await replacement.route('**/api/v1/auth/session', (route) => route.fulfill({ status: 401 }), { times: 1 });
+    await replacement.goto(`${base}/#settings`);
+    await replacement.locator('#login-controls:enabled').waitFor();
+    await stale.goto(`${base}/#settings`);
+    assert.equal(await submitLogin(stale, admin, adminPassword), 200);
+    await stale.getByRole('list', { name: 'Accounts' }).getByText(admin, { exact: true }).waitFor();
+    const oldSession = await peerContext.request.get(`${base}/api/v1/auth/session`).then((r) => r.json());
+    await stale.locator('#account-password').fill('unsaved-peer-password');
+    assert.match(oldSession.sessionId, /^[A-Za-z0-9_-]{43}$/);
+    // Deliver an older successful check only after the replacement check has
+    // rejected the old workspace. The old reply must not restore the admin UI.
+    const oldProbe = Promise.withResolvers();
+    const releaseOldProbe = Promise.withResolvers();
+    let pendingOldProbe;
+    await stale.route('**/api/v1/auth/session', (route) => {
+      pendingOldProbe = (async () => {
+        try {
+          const response = await route.fetch({ maxRedirects: 0, timeout: 8000 });
+          oldProbe.resolve(response.status());
+          await releaseOldProbe.promise;
+          await route.fulfill({ response }).catch(() => {}); // the stale request may be aborted
+        } catch (error) {
+          oldProbe.reject(error);
+        }
+      })();
+      return pendingOldProbe;
+    }, { times: 1 });
+    // Explicitly bind this test's replacement login to the active cookie. A
+    // signed-out app tab must not borrow a peer workspace's binding on its own.
+    await replacement.route('**/api/v1/auth/login', async (route) => {
+      await route.continue({ headers: { ...route.request().headers(), 'x-games-session': oldSession.sessionId } });
+    }, { times: 1 });
+    try {
+      await stale.evaluate(() => window.dispatchEvent(new Event('focus')));
+      assert.equal(await Promise.race([oldProbe.promise, sleep(2500, 0)]), 200, 'expected a real successful foreground probe');
+      assert.equal(await stale.locator('#private-shell').isVisible(), false);
+      assert.equal(await submitLogin(replacement, admin, adminPassword), 200);
+      await replacement.getByRole('list', { name: 'Accounts' }).getByText(admin, { exact: true }).waitFor();
+      await assertSignedOut(stale);
+    } finally {
+      releaseOldProbe.resolve();
+      await pendingOldProbe;
+    }
+    await assertSignedOut(stale);
+    assert.equal(await stale.locator('#account-password').inputValue(), '');
+    assert.equal(await stale.locator('#account-list li').count(), 0);
+
+    // Use the replacement cookie with the old workspace binding. Both sessions
+    // are admin here, so authorization alone cannot reject a late mutation.
+    const currentSession = await peerContext.request.get(`${base}/api/v1/auth/session`).then((r) => r.json());
+    assert.notEqual(currentSession.sessionId, oldSession.sessionId);
+    const oldHeaders = { ...authHeaders, 'X-Games-Session': oldSession.sessionId };
+    assert.equal((await peerContext.request.post(`${base}/api/v1/accounts`, {
+      headers: oldHeaders, data: { username: 'late-stale-account', password: regularPassword, canUpload: false },
+    })).status(), 401);
+    assert.equal((await peerContext.request.post(`${base}/api/v1/auth/logout`, { headers: oldHeaders })).status(), 401);
+    const currentHeaders = { 'X-Games-Session': currentSession.sessionId };
+    const readback = await peerContext.request.get(`${base}/api/v1/accounts`, { headers: currentHeaders });
+    assert.equal(readback.status(), 200);
+    assert(!(await readback.json()).accounts.some(({username}) => username === 'late-stale-account'));
+    console.log('Chromium PASS: same-cookie replacement clears the stale workspace despite an older successful probe and rejects bound late writes and logout.');
+  } finally {
+    await peerContext.close();
+  }
+
+  const initialRequests = [];
+  const recordInitialRequest = (r) => { if (r.url().includes('/api/v1/')) initialRequests.push(new URL(r.url()).pathname); };
+  page.on('request', recordInitialRequest);
+  await page.goto(`${base}/#settings`);
   assert.equal(await page.title(), 'Games');
+  await assertSignedOut(page);
+  await page.locator('#login-controls:enabled').waitFor();
+  page.off('request', recordInitialRequest);
+  assert.deepEqual(initialRequests, ['/api/v1/auth/session']);
+  for (const path of ['library', 'version', 'imports', 'accounts']) {
+    assert.equal((await fetch(`${base}/api/v1/${path}`)).status, 401);
+  }
+  await page.setViewportSize({ width: 320, height: 640 });
+  assert.equal(await submitLogin(page, admin, 'wrong password'), 401);
+  const wrongLogin = page.getByText('Incorrect username or password.', { exact: true });
+  await wrongLogin.waitFor();
+  await assertSignedOut(page);
+  assert.equal(await page.locator('#login-password').inputValue(), '');
+  const dismissLogin = page.getByRole('button', { name: 'Dismiss sign-in message' });
+  assert.equal(await dismissLogin.textContent(), '×');
+  const [closeBox, messageBox] = await Promise.all([dismissLogin.boundingBox(), wrongLogin.boundingBox()]);
+  assert(closeBox.x >= messageBox.x + messageBox.width && closeBox.width >= 44 && closeBox.height >= 44, 'dismiss must sit to the right with a 44px target');
+  await dismissLogin.press('Enter');
+  assert.equal(await wrongLogin.isVisible(), false);
+  await page.setViewportSize({ width: 1280, height: 720 });
+  assert.equal(await submitLogin(page, admin, adminPassword), 200);
+  const adminHeaders = await bindingHeaders(page);
+  await page.getByRole('heading', { name: 'Settings', exact: true }).waitFor();
+  await page.getByRole('link', { name: 'Library' }).click();
   const favicon = await page.locator('link[rel="icon"]').getAttribute('href');
   const brand = await page.locator('.brand img').evaluate(async (img) => {
     await img.decode();
@@ -63,7 +223,7 @@ try {
   await page.getByText('4 games', { exact: true }).waitFor();
   assert.deepEqual(await page.getByRole('listitem').locator('strong').allTextContents(), ['<em>Not markup<em>', 'A Lantern', 'B Lantern', 'C & Clover']);
   assert.equal(await page.locator('#games em').count(), 0);
-  const games = await fetch(`${base}/api/v1/library`).then((response) => response.json());
+  const games = await page.request.get(`${base}/api/v1/library`).then((response) => response.json());
   assert.equal(games.games.length, 4);
   assert(games.games.every((game) => Object.keys(game).sort().join(',') === 'id,platform,title'));
   assert.equal((await fetch(`${base}/A_Lantern.SFC`)).status, 404);
@@ -118,14 +278,15 @@ try {
   assert.equal(await page.getByText('Game A.gba', { exact: true }).count(), 1);
   assert.equal(await page.getByText('2 discs grouped', { exact: true }).count(), 0);
   assert.equal(await page.getByText('Missing or repeated disc number', { exact: true }).count(), 1);
-  await page.getByLabel('Upload key', { exact: true }).fill(uploadKey);
+  assert.equal(await page.getByLabel('Upload key', { exact: true }).count(), 0);
   assert.equal(await page.getByRole('button', { name: 'Upload 3 games', exact: true }).isEnabled(), true);
   await page.locator('#upload-files').setInputFiles(Array.from({ length: 33 }, (_, i) => uploadFile(`replacement-${i}.gba`, 'not uploaded')));
   await page.getByText('The previous selection was cleared. Choose at most 32 files per batch.', { exact: true }).waitFor();
   assert.equal(await page.locator('#upload-review').isVisible(), false, 'oversized replacement must clear the previous draft');
   assert.equal(await page.locator('#upload-rows > li').count(), 0);
-  assert.equal(await page.locator('#upload-key').inputValue(), '');
   assert.equal(await page.locator('#upload-submit').isEnabled(), false);
+  await page.getByRole('button', { name: 'Dismiss upload message' }).click();
+  assert.equal(await page.locator('#upload-notice-text').isVisible(), false);
   const uploadFiles = [
     ['Island <&> (Disc 2).chd', 'second disc'], ['Island <&> (Disc 1).chd', 'first disc'],
     ['Pocket Draft.bin', 'unknown platform bytes'], ['Not selected.gba', 'excluded bytes'], [`${'x'.repeat(251)}.cue`, 'unsupported'],
@@ -137,22 +298,19 @@ try {
   ]);
   await page.getByText('Needs platform', { exact: true }).waitFor();
   await page.getByText('Unsupported file type', { exact: true }).waitFor();
-  assert.equal(await page.locator('#upload-key').inputValue(), '', 'a new review must not reuse the old key');
+
   assert.equal(uploads.length, 0, 'choosing files must not send them');
   await page.getByLabel('Platform for Pocket Draft').selectOption('gba');
   await page.getByRole('checkbox', { name: 'Include Not selected' }).uncheck();
   assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), 'unexpected review overflow');
   assert.equal(await page.getByText(uploadFiles[4].name, { exact: true }).count(), 1);
   if (process.env.GAMES_UPLOAD_SCREENSHOT) await page.screenshot({ path: process.env.GAMES_UPLOAD_SCREENSHOT, fullPage: true });
-  await page.getByLabel('Upload key', { exact: true }).fill('wrong');
   await page.getByRole('button', { name: 'Upload 2 games' }).press('Enter');
-  await page.getByText('The upload key was rejected.', { exact: true }).waitFor();
-  await page.getByRole('button', { name: 'Dismiss upload message', exact: true }).click();
-  assert.equal(await page.getByText('The upload key was rejected.', { exact: true }).isVisible(), false);
-  await page.getByLabel('Upload key', { exact: true }).fill(uploadKey);
-  await page.getByRole('button', { name: 'Upload 2 games' }).click();
   await page.getByRole('heading', { name: '2 games added' }).waitFor();
-  assert.equal(uploads.length, 2);
+  assert.equal(uploads.length, 1);
+  assert.equal(await uploads[0].headerValue('x-games-request'), '1');
+  assert.equal(await uploads[0].headerValue('x-games-session'), adminHeaders['X-Games-Session']);
+  assert.equal(await uploads[0].headerValue('authorization'), null);
   await page.getByRole('link', { name: 'View library' }).click();
   await page.getByText('6 games', { exact: true }).waitFor();
   assert.equal(await page.locator('#games li').filter({ hasText: 'Island <&>' }).count(), 1);
@@ -173,18 +331,176 @@ try {
   await page.locator('#upload-drop').dispatchEvent('drop', { dataTransfer: dropped });
   await page.getByText('Missing or repeated disc number', { exact: true }).waitFor();
   await dropped.dispose();
-  await page.getByLabel('Upload key', { exact: true }).fill(uploadKey);
   await page.getByRole('button', { name: 'Upload 1 game', exact: true }).click();
   await page.getByRole('heading', { name: 'No new games added' }).waitFor();
   await page.getByText('1 duplicate skipped.', { exact: true }).waitFor();
-  assert.equal(uploads.length, 3);
+  assert.equal(uploads.length, 2);
   assert.deepEqual(errors, []);
-  console.log('Chromium PASS: real upload review, raw-stem CHD grouping and filename order, oversized replacement reset, drag and drop, platform assignment, deselection, rejected key, dismiss, library readback, duplicate retry, and 320px upload UI.');
+  console.log('Chromium PASS: real upload review, raw-stem CHD grouping and filename order, oversized replacement reset, drag and drop, platform assignment, deselection, dismiss, library readback, duplicate retry, and 320px upload UI.');
+
+  await page.getByRole('link', { name: 'Settings' }).click();
+  await page.getByRole('list', { name: 'Accounts' }).getByText(admin, { exact: true }).waitFor();
+  const createAccount = page.getByRole('group', { name: 'Create an account' });
+  await createAccount.getByLabel('Username').fill(regular.toUpperCase());
+  await createAccount.getByLabel('Password').fill(regularPassword);
+  await createAccount.getByRole('button', { name: 'Create account' }).click();
+  const grant = page.getByRole('checkbox', { name: `Allow uploads for ${regular}` });
+  await grant.waitFor();
+  assert.equal(await grant.isChecked(), false);
+  assert.equal(await createAccount.getByLabel('Password').inputValue(), '');
+  await page.getByText(`Created ${regular}.`, { exact: true }).waitFor();
+  await page.getByRole('button', { name: 'Dismiss account message' }).click();
+  assert.equal(await page.locator('#account-notice').isVisible(), false);
+
+  const reader = await browser.newPage({ viewport: { width: 320, height: 640 } });
+  reader.setDefaultTimeout(8000);
+  reader.on('pageerror', (error) => errors.push(error.message));
+  await reader.goto(`${base}/#settings`);
+  await assertSignedOut(reader);
+  assert.equal(await submitLogin(reader, regular, regularPassword), 200);
+  const readerHeaders = await bindingHeaders(reader);
+  await reader.getByRole('heading', { name: 'Settings', exact: true }).waitFor();
+  assert.equal(await reader.getByRole('heading', { name: 'Accounts' }).count(), 0);
+  assert.equal((await reader.request.get(`${base}/api/v1/accounts`)).status(), 403);
+  await reader.getByRole('link', { name: 'Library' }).click();
+  await reader.getByText('6 games', { exact: true }).waitFor();
+  await reader.getByRole('link', { name: 'Add games' }).click();
+  const denied = reader.getByText('Your account does not have upload permission.', { exact: false });
+  await denied.waitFor();
+  assert.equal(await reader.getByRole('button', { name: 'Choose files' }).count(), 0);
+  const rejected = await reader.request.post(`${base}/api/v1/imports`, { headers: readerHeaders });
+  assert.equal(rejected.status(), 403);
+  assert.equal((await rejected.json()).error, 'upload_forbidden');
+  await reader.getByRole('button', { name: 'Dismiss upload message' }).click();
+  await reader.getByRole('link', { name: 'Library' }).click();
+  const permissionRefresh = reader.waitForResponse((response) => response.url().endsWith('/api/v1/auth/session'));
+  await reader.getByRole('link', { name: 'Add games' }).click();
+  assert((await permissionRefresh).ok());
+  await reader.getByText('Checking upload availability…').waitFor({ state: 'hidden' });
+  assert.equal(await denied.isVisible(), false);
+
+  await grant.click();
+  await page.getByText(`Upload permission updated for ${regular}.`, { exact: true }).waitFor();
+  assert.equal(await grant.isChecked(), true);
+  const list = await page.request.get(`${base}/api/v1/accounts`).then((response) => response.json());
+  assert.deepEqual(list.accounts.find(({username}) => username === regular), { username: regular, admin: false, canUpload: true });
+  await reader.getByRole('link', { name: 'Library' }).click();
+  await reader.route('**/api/v1/imports', (route) => route.fulfill({ status: 200, json: { enabled: false } }), { times: 1 });
+  await reader.getByRole('link', { name: 'Add games' }).click();
+  await reader.getByText('Uploads are disabled on this server.', { exact: false }).waitFor();
+  assert.equal(await reader.getByRole('button', { name: 'Choose files' }).count(), 0);
+  await reader.getByRole('link', { name: 'Library' }).click();
+  await reader.getByRole('link', { name: 'Add games' }).click();
+  await reader.getByRole('button', { name: 'Choose files' }).waitFor();
+  await reader.locator('#upload-files').setInputFiles(uploadFile('Granted.gba', 'upload from a granted non-admin'));
+  await reader.getByRole('button', { name: 'Upload 1 game' }).click();
+  await reader.getByRole('heading', { name: '1 game added' }).waitFor();
+  await reader.getByRole('link', { name: 'View library' }).click();
+  await reader.locator('#games').getByText('Granted', { exact: true }).waitFor();
+
+  await reader.getByRole('link', { name: 'Add games' }).click();
+  await reader.getByRole('button', { name: 'Choose files' }).waitFor();
+  await reader.locator('#upload-files').setInputFiles(uploadFile('Revoked.gba', 'must not be imported'));
+  await grant.click();
+  await page.locator('#account-list input:enabled:not(:checked)').waitFor();
+  const rejectedUpload = reader.waitForResponse((response) => response.url().endsWith('/api/v1/imports') && response.request().method() === 'POST');
+  await reader.getByRole('button', { name: 'Upload 1 game' }).click();
+  assert.equal((await rejectedUpload).status(), 403);
+  await denied.waitFor();
+  assert.equal(await reader.locator('#upload-rows li').count(), 0);
+  await grant.click();
+  await page.locator('#account-list input:enabled:checked').waitFor();
+  await reader.getByRole('link', { name: 'Library' }).click();
+
+  // Hold a real upload receipt across sign-out. The pending request must not
+  // repopulate the old draft or receipt even if the server already processed it.
+  await reader.getByRole('link', { name: 'Add games' }).click();
+  await reader.getByRole('button', { name: 'Choose files' }).waitFor();
+  await reader.locator('#upload-files').setInputFiles(uploadFile('Granted.gba', 'upload from a granted non-admin'));
+  const release = Promise.withResolvers();
+  const captured = Promise.withResolvers();
+  let pendingReceipt;
+  await reader.route('**/api/v1/imports', (route) => {
+    pendingReceipt = (async () => {
+      try {
+        const receipt = await route.fetch({ maxRedirects: 0, timeout: 8000 });
+        captured.resolve(receipt.status());
+        await release.promise;
+        await route.fulfill({ response: receipt }).catch(() => {}); // sign-out cancels the original XHR
+      } catch (error) {
+        captured.reject(error);
+      }
+    })();
+    return pendingReceipt;
+  }, { times: 1 });
+  try {
+    await reader.getByRole('button', { name: 'Upload 1 game' }).click();
+    assert.equal(await captured.promise, 200);
+    const logout = reader.waitForResponse((response) => response.url().endsWith('/api/v1/auth/logout'));
+    await reader.getByRole('button', { name: 'Sign out' }).click();
+    await assertSignedOut(reader);
+    assert.equal((await logout).status(), 204);
+  } finally {
+    release.resolve();
+    await pendingReceipt;
+  }
+  for (const selector of ['#games li', '#upload-rows li', '#upload-added li', '#account-list li']) {
+    assert.equal(await reader.locator(selector).count(), 0);
+  }
+  assert.equal(await reader.locator('#upload-result-title').textContent(), '');
+  await reader.reload();
+  await assertSignedOut(reader);
+  assert.equal((await reader.request.get(`${base}/api/v1/library`)).status(), 401);
+
+  // Revoke via the real server without notifying the administrator's page. On
+  // foreground return, keep the old workspace hidden even before auth replies.
+  await page.bringToFront();
+  await createAccount.getByLabel('Password').fill('unsaved-test-password');
+  assert.equal((await page.request.post(`${base}/api/v1/auth/logout`, { headers: adminHeaders })).status(), 204);
+  const foregroundProbe = Promise.withResolvers();
+  const foregroundRelease = Promise.withResolvers();
+  let foregroundRequest;
+  await page.route('**/api/v1/auth/session', (route) => {
+    foregroundRequest = (async () => {
+      foregroundProbe.resolve(route.request());
+      await foregroundRelease.promise;
+      await route.continue();
+    })();
+    return foregroundRequest;
+  }, { times: 1 });
+  try {
+    await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+    const probe = await Promise.race([foregroundProbe.promise, sleep(2500).then(() => { throw new Error('No foreground session check'); })]);
+    assert.equal(await probe.headerValue('x-games-session'), adminHeaders['X-Games-Session']);
+    assert.equal(await page.locator('#private-shell').isVisible(), false);
+    await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+    assert.equal(await page.locator('#private-shell').isVisible(), false);
+  } finally {
+    foregroundRelease.resolve();
+    await foregroundRequest;
+  }
+  await assertSignedOut(page);
+  assert.equal(await page.locator('#account-password').inputValue(), '');
+  assert.equal(await page.locator('#account-list li').count(), 0);
+  for (const path of ['library', 'version', 'imports', 'accounts']) {
+    const request = adminReads.get(`/api/v1/${path}`);
+    assert(request, `expected a browser GET for ${path}`);
+    assert.equal(await request.headerValue('x-games-session'), adminHeaders['X-Games-Session'], `expected a workspace binding for ${path}`);
+  }
+  assert.deepEqual(errors, []);
+  console.log('Chromium PASS: unauthenticated deep links, wrong login, real sign-in, admin list/create/grant/revoke, read-only rejection, storage notice, upload after grant, sign-out with pending upload, and foreground private-state cleanup on 401.');
 
   // Keep the real embedded app, but supply contract fixtures over HTTP. Writing
   // before ending the response makes it chunked, without a Content-Length hint.
   let body;
   const fixtures = createHTTPServer((request, response) => {
+    if (request.url === '/api/v1/auth/session' || request.url === '/api/v1/version') {
+      response.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+      response.end(JSON.stringify(request.url.endsWith('/session') ? {
+        username: 'fixture-reader', admin: false, canUpload: false, sessionId: 'f'.repeat(43), expiresAt: '2099-01-01T00:00:00Z',
+      } : { version: '0.1.0' }));
+      return;
+    }
     if (request.url !== '/api/v1/library') {
       get(new URL(request.url, base), (upstream) => {
         response.writeHead(upstream.statusCode, upstream.headers);
@@ -240,7 +556,7 @@ try {
       ['invalid UTF-8', Buffer.concat([Buffer.from('{"games":[{"id":"1","title":"'), Buffer.from([0xff]), Buffer.from('","platform":"gba"}]}')])],
     ]) {
       await refreshCatalog(invalid);
-      const status = await contractPage.locator('#library-status').textContent();
+      const status = await contractPage.locator('#library-notice').textContent();
       const rows = await contractPage.locator('#games li').count();
       if (!status.startsWith('Library unavailable.') || rows !== 0) {
         failures.push(`${label}: ${status} (${rows} rows)`);

@@ -4,14 +4,16 @@ The existing concept is the design reference. Games Server owns the library; Win
 
 ## Library read contract
 
+All app API access requires a Games account. See [Accounts and sign-in](accounts.md) for the authentication, permission, and migration contract. Library and version success payloads remain unchanged.
+
 - `GET /api/v1/library` → `200 application/json`, `{ "games": [{ "id": "…", "title": "…", "platform": "snes" }] }`. Supported initial platform values: `snes`, `psx`, `gba`. IDs are unique nonblank opaque strings (1–128 UTF-16 code units); titles are nonblank (1–240 UTF-16 code units). Neither contains control characters. Responses are bounded to 2,000 records and 1 MiB; an oversized catalog returns 503 rather than silently dropping records. An empty collection is `{"games":[]}`; transport/response errors are not empty results. No storage paths, game binary payloads or device credentials are part of this contract.
 - `GET /api/v1/version` → `200 application/json`, `{ "version": "0.1.0" }` for this slice. This is the running server's build, not an available update.
-- The initial server is a local/development deployment. Do not expose the private library to the internet until viewer authentication and production deployment are configured.
+- The server is a private deployment. Use loopback HTTP or device-trusted private HTTPS and do not expose it to the public internet.
 
 ## Optional browser import
 
-- `GET /api/v1/imports` returns `{ "enabled": false, "maxFiles": 32, "maxFileBytes": 1073741824, "maxBytes": 2147483648 }` (with `enabled: true` when configured). The legacy read contract is unchanged.
-- `POST /api/v1/imports` requires the server upload key as a bearer credential. The multipart body starts with a text `manifest` part of at most 64 KiB (`{"games":[{"title":"…","platform":"psx","files":["Disc1.chd","Disc2.chd"]}]}`), followed by `file` parts in manifest order. Confirmed replies contain `{ "added": [<library record>], "skipped": 0 }` with 201 for additions, 200 for an all-duplicate batch. Duplicate identity derives from the assigned platform and ordered file-content hashes, not the browser filename. No local paths or bytes are returned.
+- `GET /api/v1/imports` returns `{ "enabled": false, "maxFiles": 32, "maxFileBytes": 1073741824, "maxBytes": 2147483648 }` (with `enabled: true` when storage is configured).
+- `POST /api/v1/imports` requires a signed-in account with upload permission. The multipart body starts with a text `manifest` part of at most 64 KiB (`{"games":[{"title":"…","platform":"psx","files":["Disc1.chd","Disc2.chd"]}]}`), followed by `file` parts in manifest order. Confirmed replies contain `{ "added": [<library record>], "skipped": 0 }` with 201 for additions, 200 for an all-duplicate batch. Duplicate identity derives from the assigned platform and ordered file-content hashes, not the browser filename. No local paths or bytes are returned.
 - The server streams a bounded batch to a dedicated directory and makes it visible with a rename after syncing all selected files and metadata. If syncing the parent directory after the rename fails, the batch may be visible but the server returns `503 upload_not_confirmed`. An all-duplicate retry must sync that directory successfully before it returns 200. Native clients see the same records through `GET /api/v1/library`; this does not add native uploads, game downloads or playback.
 
 ## Update acceptance
