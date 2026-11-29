@@ -43,6 +43,12 @@ try {
   page.on('pageerror', (error) => errors.push(error.message));
   await page.goto(base);
   assert.equal(await page.title(), 'Games');
+  const favicon = await page.locator('link[rel="icon"]').getAttribute('href');
+  const brand = await page.locator('.brand img').evaluate(async (img) => {
+    await img.decode();
+    return { src: img.getAttribute('src'), alt: img.alt, width: img.getBoundingClientRect().width };
+  });
+  assert.deepEqual(brand, { src: favicon, alt: '', width: 32 }, 'use the same decorative icon in the rail and tab');
   await page.getByText('Your library is empty.', { exact: false }).waitFor();
   assert.equal(await page.getByRole('listitem').count(), 0);
 

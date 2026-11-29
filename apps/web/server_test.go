@@ -83,6 +83,14 @@ func TestUnavailableLibraryIsNotEmpty(t *testing.T) {
 	}
 }
 
+func TestGamesGamepadFavicon(t *testing.T) {
+	r := request(application(t.TempDir()), "GET", "/favicon.svg", "localhost")
+	if r.Code != http.StatusOK || r.Header().Get("Content-Type") != "image/svg+xml" ||
+		!strings.Contains(r.Body.String(), "Games — Gamepad") {
+		t.Fatalf("expected the Games Gamepad SVG, got %d %q", r.Code, r.Body)
+	}
+}
+
 func TestRoutesAndLocalHostBoundary(t *testing.T) {
 	h := application(t.TempDir())
 	for _, tc := range []struct {

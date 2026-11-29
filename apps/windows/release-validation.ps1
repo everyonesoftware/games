@@ -3,6 +3,7 @@ function Invoke-GamesPack([string]$VpkPath, [string]$PublishDirectory, [string]$
     $mode = @(); if (-not $IsWindows) { $mode = @('[win]') }
     & $VpkPath @mode pack --packId Games --packTitle Games --packAuthors 'Everyone Software' --packVersion $Version `
         --packDir $PublishDirectory --mainExe Games.exe --runtime win-x64 --channel win-x64 --framework vcredist143-x64 `
+        --icon (Join-Path $PublishDirectory 'Assets/Games.ico') --splashImage (Join-Path $PublishDirectory 'Assets/Games.png') `
         --noPortable --delta None --noDefaultExclude --exclude '(?!)' --shortcuts StartMenuRoot --outputDir $Directory --yes --skip-updates
     if ($LASTEXITCODE -ne 0) { throw "Pinned vpk pack failed: $LASTEXITCODE" }
 }
@@ -32,7 +33,8 @@ function Get-GamesPublishFiles([string]$Directory) {
 function Test-GamesPublish([string]$Directory, [string]$Version, [string]$Source) {
     $files = Get-GamesPublishFiles $Directory
     foreach ($name in @('Games.exe', 'Games.dll', 'Games.Core.dll', 'Games.deps.json', 'Games.runtimeconfig.json',
-        'Velopack.dll', 'resources.pri', 'Microsoft.UI.Xaml.dll', 'Microsoft.WindowsAppRuntime.dll', 'coreclr.dll', 'hostfxr.dll', 'hostpolicy.dll')) {
+        'Velopack.dll', 'resources.pri', 'Microsoft.UI.Xaml.dll', 'Microsoft.WindowsAppRuntime.dll', 'coreclr.dll', 'hostfxr.dll', 'hostpolicy.dll',
+        'Assets/Games.ico', 'Assets/Games.png')) {
         if (-not $files.ContainsKey($name) -or $files[$name].Length -eq 0) { throw "Missing/empty native publish file: $name" }
     }
     foreach ($name in @('Games.exe', 'Microsoft.UI.Xaml.dll', 'Microsoft.WindowsAppRuntime.dll', 'coreclr.dll', 'hostfxr.dll', 'hostpolicy.dll')) {
@@ -88,6 +90,10 @@ function Test-GamesPack([string]$Directory, [string]$PublishDirectory, [string]$
 
     Test-GamesSetupBundle -Path (Join-Path $Directory $setup) -PackageSize $packageFile.Length -PackageHash $asset.SHA256
     $publishFiles = Get-GamesPublishFiles $PublishDirectory
+    # The pinned packer also stores these files at the ZIP root for its installer UI.
+    $artwork = [Collections.Generic.Dictionary[string,string]]::new([StringComparer]::Ordinal)
+    $artwork.Add('setup.ico', 'Assets/Games.ico')
+    $artwork.Add('splashimage.png', 'Assets/Games.png')
     $generated = @('sq.version', 'Squirrel.exe', 'Games_ExecutionStub.exe')
     foreach ($name in $generated) {
         if ($publishFiles.ContainsKey($name)) { throw "Publish output collides with generated Velopack file: $name" }
@@ -103,7 +109,18 @@ function Test-GamesPack([string]$Directory, [string]$PublishDirectory, [string]$
                 throw "Unsafe/duplicate package entry: $name"
             }
             if (-not $name.StartsWith('lib/app/', [StringComparison]::Ordinal)) {
-                if ($name -cnotin @('Games.nuspec', '[Content_Types].xml', '_rels/.rels')) { throw "Unexpected package entry: $name" }
+                if ($artwork.ContainsKey($name)) {
+                    $relative = $artwork[$name]
+                    if (-not $publishFiles.ContainsKey($relative)) { throw "Missing native publish artwork: $relative" }
+                    $expectedFile = $publishFiles[$relative]
+                    $stream = $entry.Open()
+                    try {
+                        if ($entry.Length -eq 0 -or $entry.Length -ne $expectedFile.Length -or
+                            (Get-FileHash -InputStream $stream -Algorithm SHA256).Hash -cne (Get-FileHash -LiteralPath $expectedFile.FullName).Hash) {
+                            throw "Packaged installer artwork differs from native publish: $name"
+                        }
+                    } finally { $stream.Dispose() }
+                } elseif ($name -cnotin @('Games.nuspec', '[Content_Types].xml', '_rels/.rels')) { throw "Unexpected package entry: $name" }
                 continue
             }
             $relative = $name.Substring('lib/app/'.Length)
@@ -122,6 +139,9 @@ function Test-GamesPack([string]$Directory, [string]$PublishDirectory, [string]$
         }
         foreach ($name in @($publishFiles.Keys) + $generated) {
             if (-not $payload.Contains($name)) { throw "Missing packaged payload: $name" }
+        }
+        foreach ($name in $artwork.Keys) {
+            if (-not $archive.GetEntry($name)) { throw "Missing packaged installer artwork: $name" }
         }
         $nuspec = $archive.GetEntry('Games.nuspec')
         if (-not $nuspec -or $nuspec.Length -gt 65536) { throw 'Missing/invalid Games.nuspec' }

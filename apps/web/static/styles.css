@@ -20,7 +20,7 @@ body { margin: 0; }
 .rail { background: var(--rail); border-inline-end: 1px solid var(--line); padding: 1.6rem 1rem; }
 .brand, .heading { display: flex; align-items: center; }
 .brand { font-size: 1.7rem; font-weight: 700; letter-spacing: -.06em; }
-.mark { display: inline-grid; place-items: center; width: 2rem; height: 2rem; margin-right: .65rem; border-radius: .5rem; font: bold 1.6rem Georgia, serif; color: #203323; background: var(--accent); }
+.mark { flex: none; margin-right: .65rem; }
 .brand-dot, .eyebrow { color: var(--accent); }
 .rail-label, .muted, .status { color: var(--muted); }
 .rail-label { margin: .8rem 0 1.5rem; font-size: .875rem; }

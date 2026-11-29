@@ -28,6 +28,17 @@ dotnet build apps/windows/Games.App/Games.App.csproj -c Release \
 
 The Linux result is a compile-only `Games.dll`, not a launchable or installable distribution.
 
+## Windows artwork
+
+`artwork/Games.svg` is the approved Gamepad artwork. To regenerate the Windows assets with Node, Playwright and Chromium, render to a scratch directory and copy only `Games.ico` and `Games.png` into `Games.App/Assets/`:
+
+```sh
+node apps/windows/artwork/render.mjs /absolute/path/to/playwright /absolute/path/to/chromium \
+  apps/windows/artwork/Games.svg /absolute/path/to/scratch/output
+```
+
+The ICO supplies the executable and window icons; Velopack also uses it for the Setup icon. The PNG supplies the custom title bar and installer splash. The pinned pack check requires the installer artwork at the package root and validates it and the application payload against the publish output. On Windows, also inspect the installed shortcut and running taskbar icon; a Linux compile or pack probe does not verify Explorer's rendering.
+
 ## Stage and smoke-test an unsigned installer
 
 From the repository root on native x64 Windows with PowerShell 7.2+, .NET 10 and the Windows SDK, use the version and source selected by CI (for a local checkout, `0.1.<commit count>` and the full HEAD SHA):
@@ -44,7 +55,7 @@ The stage directory must be absolute and empty or absent. Staging publishes the 
 
 Run the smoke only in an unlocked, disposable hosted Windows account with no Games installation. It installs into an isolated temporary directory, launches `current/Games.exe` without a library server, requires a responsive visible window and saves `window.png`, closes the window, and verifies removal after `Update.exe --uninstall --silent`. Set a five-minute CI step timeout and retain the evidence directory even on failure. This does not test a live library or in-app upgrade.
 
-For a naming/integrity-only probe, set `GAMES_TEST_X64_PE` to a disposable x64 Windows fixture and run `pwsh -File apps/windows/validation/PackagingChecks.ps1 -VpkPath <path-to-vpk-1.2.161>`. The probe can run under Linux; it does not replace the hosted smoke.
+For a naming/integrity-only probe, set `GAMES_TEST_X64_PE` to a disposable x64 Windows PE fixture and run `pwsh -File apps/windows/validation/PackagingChecks.ps1 -VpkPath <path-to-vpk-1.2.161>`. The probe can run under Linux; it does not replace the hosted smoke.
 
 ## Windows updates
 

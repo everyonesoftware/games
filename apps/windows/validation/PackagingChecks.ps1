@@ -14,6 +14,32 @@ try {
     Copy-Item -LiteralPath $env:GAMES_TEST_X64_PE -Destination $exe
     Set-Content -LiteralPath "$root/input/nested/runtime.dat" 'nested publish dependency'
     . "$PSScriptRoot/../release-validation.ps1"
+    # Supply placeholders for presence validation only; missing branding must fail before PE validation.
+    $presence = "$root/presence"
+    $null = New-Item -ItemType Directory -Path "$presence/Assets"
+    foreach ($name in @('Games.exe', 'Games.dll', 'Games.Core.dll', 'Games.deps.json', 'Games.runtimeconfig.json',
+        'Velopack.dll', 'resources.pri', 'Microsoft.UI.Xaml.dll', 'Microsoft.WindowsAppRuntime.dll', 'coreclr.dll', 'hostfxr.dll', 'hostpolicy.dll',
+        'Assets/Games.ico', 'Assets/Games.png')) {
+        Set-Content -LiteralPath "$presence/$name" 'presence fixture'
+    }
+    foreach ($name in @('Assets/Games.ico', 'Assets/Games.png')) {
+        foreach ($content in @($null, '')) {
+            if ($null -eq $content) { Remove-Item -LiteralPath "$presence/$name" }
+            else { [IO.File]::WriteAllText("$presence/$name", $content) }
+            $rejected = $false
+            try { Test-GamesPublish -Directory $presence -Version '0.1.123' -Source ('0' * 40) }
+            catch {
+                if ($_.Exception.Message -cne "Missing/empty native publish file: $name") { throw }
+                $rejected = $true
+            }
+            if (-not $rejected) { throw "Native publish accepted missing/empty $name" }
+        }
+        Set-Content -LiteralPath "$presence/$name" 'presence fixture'
+    }
+    $null = New-Item -ItemType Directory -Path "$root/input/Assets"
+    foreach ($name in @('Games.ico', 'Games.png')) {
+        Copy-Item -LiteralPath "$PSScriptRoot/../Games.App/Assets/$name" -Destination "$root/input/Assets/$name"
+    }
     Invoke-GamesPack -VpkPath $VpkPath -PublishDirectory "$root/input" -Directory $output -Version '0.1.123'
     $assets = @(Test-GamesPack -Directory $output -PublishDirectory "$root/input" -Version '0.1.123')
     if (($assets -join ',') -cne 'Games-win-x64-Setup.exe,releases.win-x64.json,Games-0.1.123-win-x64-full.nupkg') {
@@ -47,6 +73,15 @@ try {
         $stream.Position = $stream.Length - 1
         $stream.WriteByte($original)
     } finally { $stream.Dispose() }
+    foreach ($name in @('Games.ico', 'Games.png')) {
+        $file = "$root/input/Assets/$name"
+        $original = [IO.File]::ReadAllBytes($file)
+        $modified = [byte[]]($original.Clone())
+        $modified[-1] = $modified[-1] -bxor 1
+        [IO.File]::WriteAllBytes($file, $modified)
+        try { Assert-Rejected 'installer artwork differs' }
+        finally { [IO.File]::WriteAllBytes($file, $original) }
+    }
     Add-Content -LiteralPath "$root/input/nested/runtime.dat" 'changed publish bytes'
     Assert-Rejected 'payload differs'
     Remove-Item -LiteralPath "$root/input/nested/runtime.dat"

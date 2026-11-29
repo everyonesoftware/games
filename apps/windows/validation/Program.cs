@@ -6,6 +6,7 @@ using Games.Core;
 
 if (args is ["library"] or []) await LibraryContract();
 if (args is ["shell"] or []) ShellContract();
+if (args is ["icon"] or []) IconContract();
 if (args is ["updates"] or []) await UpdateChecks.RunAsync();
 if (args is ["velopack"] or []) await VelopackChecks.RunAsync();
 if (args is ["velopack"] or ["velopack-cache"] or []) await VelopackChecks.RejectInvalidCachedPackageAsync();
@@ -105,6 +106,29 @@ static void ShellContract()
         string name = lookup.Groups["name"].Value;
         Require(named.TryGetValue(name, out string? actual) && actual == lookup.Groups["type"].Value, $"Runtime namescope type mismatch: {name}");
     }
+}
+
+static void IconContract()
+{
+    const string icon = "Assets/Games.ico";
+    var project = XDocument.Load(Path.Combine(AppContext.BaseDirectory, "Games.App.csproj.txt"));
+    Require((string?)project.Descendants("ApplicationIcon").SingleOrDefault() == icon, "The Games executable is missing its approved ApplicationIcon");
+    var items = project.Descendants("Content").Where(item => (string?)item.Attribute("CopyToOutputDirectory") == "PreserveNewest" &&
+        (string?)item.Attribute("CopyToPublishDirectory") == "PreserveNewest")
+        .SelectMany(item => ((string?)item.Attribute("Include") ?? "").Split(';')).ToArray();
+    Require(items.Count(path => path == icon) == 1 && items.Count(path => path == "Assets/Games.png") == 1,
+        "Games icon and artwork must ship in build and publish output");
+    string window = File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "MainWindow.cs.txt"));
+    Require(window.Contains("AppWindow.SetIcon(Path.Combine(AppContext.BaseDirectory, \"Assets\", \"Games.ico\"))", StringComparison.Ordinal),
+        "AppWindow must load the deployed icon relative to the application");
+    var shell = XDocument.Load(Path.Combine(AppContext.BaseDirectory, "Shell.xaml"));
+    XNamespace x = "http://schemas.microsoft.com/winfx/2006/xaml";
+    var titleBar = shell.Descendants().Single(node => (string?)node.Attribute(x + "Name") == "TitleBar");
+    var image = titleBar.Descendants().SingleOrDefault(node => node.Name.LocalName == "Image");
+    Require((string?)image?.Attribute("Source") == "ms-appx:///Assets/Games.png" &&
+        (string?)image?.Attribute("AutomationProperties.AccessibilityView") == "Raw" &&
+        !titleBar.Descendants().Any(node => node.Name.LocalName == "FontIcon"), "The custom title bar must use the decorative approved Games artwork");
+    Console.WriteLine("Games Windows icon wiring passed.");
 }
 
 sealed class Fixture : HttpMessageHandler

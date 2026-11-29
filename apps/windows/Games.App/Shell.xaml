@@ -7,13 +7,11 @@
           <SolidColorBrush x:Key="CanvasBrush" Color="#17191F"/>
           <SolidColorBrush x:Key="RailBrush" Color="#22252E"/>
           <SolidColorBrush x:Key="CardBrush" Color="#252832"/>
-          <SolidColorBrush x:Key="GamesAccentBrush" Color="#C6E387"/>
         </ResourceDictionary>
         <ResourceDictionary x:Key="HighContrast">
           <SolidColorBrush x:Key="CanvasBrush" Color="{ThemeResource SystemColorWindowColor}"/>
           <SolidColorBrush x:Key="RailBrush" Color="{ThemeResource SystemColorWindowColor}"/>
           <SolidColorBrush x:Key="CardBrush" Color="{ThemeResource SystemColorWindowColor}"/>
-          <SolidColorBrush x:Key="GamesAccentBrush" Color="{ThemeResource SystemColorWindowTextColor}"/>
         </ResourceDictionary>
       </ResourceDictionary.ThemeDictionaries>
       <DataTemplate x:Key="GameRow">
@@ -25,7 +23,7 @@
   <Border Grid.RowSpan="2" Background="{ThemeResource CanvasBrush}" IsHitTestVisible="False"/>
   <Border x:Name="TitleBar" Background="{ThemeResource RailBrush}" Padding="16,0,148,0">
     <StackPanel Orientation="Horizontal" Spacing="10" VerticalAlignment="Center" IsHitTestVisible="False">
-      <FontIcon Glyph="&#xE7FC;" FontSize="17" Foreground="{ThemeResource GamesAccentBrush}" AutomationProperties.AccessibilityView="Raw"/>
+      <Image Source="ms-appx:///Assets/Games.png" Width="20" Height="20" Stretch="Uniform" AutomationProperties.AccessibilityView="Raw"/>
       <TextBlock Text="Games" VerticalAlignment="Center" FontWeight="SemiBold"/>
     </StackPanel>
   </Border>

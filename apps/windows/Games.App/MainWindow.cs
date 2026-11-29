@@ -31,6 +31,7 @@ internal sealed partial class MainWindow : Window
         Content = root;
         ExtendsContentIntoTitleBar = true;
         SetTitleBar(C<Border>("TitleBar"));
+        AppWindow.SetIcon(Path.Combine(AppContext.BaseDirectory, "Assets", "Games.ico"));
         AppWindow.Resize(new Windows.Graphics.SizeInt32(1060, 730));
         if (Microsoft.UI.Windowing.AppWindowTitleBar.IsCustomizationSupported() &&
             !new Windows.UI.ViewManagement.AccessibilitySettings().HighContrast)

@@ -2,6 +2,10 @@ package com.everyonesoftware.games
 
 import android.content.ComponentName
 import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.drawable.Drawable
 import android.view.KeyEvent
 import android.view.View
 import android.widget.Button
@@ -14,6 +18,28 @@ import org.junit.runner.RunWith
 
 @RunWith(AndroidJUnit4::class)
 class LauncherTest {
+    @Test fun launcherUsesGamepadArtwork() {
+        val target = InstrumentationRegistry.getInstrumentation().targetContext
+        val gamesIcon = target.getDrawable(target.applicationInfo.icon)!!.renderAt(128, 128)
+        val gold = Color.rgb(0xF1, 0xC3, 0x8A)
+        val brown = Color.rgb(0x39, 0x27, 0x1E)
+        assertEquals("rounded icon corner", Color.TRANSPARENT, gamesIcon.getPixel(0, 0))
+        assertEquals("gold icon tile", gold, gamesIcon.getPixel(64, 20))
+        assertEquals("gamepad body", brown, gamesIcon.getPixel(64, 60))
+        assertEquals("D-pad", gold, gamesIcon.getPixel(41, 60))
+        assertEquals("first button", gold, gamesIcon.getPixel(86, 53))
+        assertEquals("second button", gold, gamesIcon.getPixel(96, 64))
+
+        if (BuildConfig.TV) {
+            val banner = target.getDrawable(target.applicationInfo.banner)!!.renderAt(320, 180)
+            assertEquals("dark TV banner background", Color.rgb(0x0D, 0x10, 0x17), banner.getPixel(0, 0))
+            assertEquals("gold TV banner tile", gold, banner.getPixel(57, 71))
+            assertEquals("TV banner gamepad body", brown, banner.getPixel(57, 88))
+        } else {
+            assertEquals(0, target.applicationInfo.banner)
+        }
+    }
+
     @Test fun launcherToSettingsAndBackByNativeInput() {
         val instrument = InstrumentationRegistry.getInstrumentation()
         val target = instrument.targetContext
@@ -60,4 +86,10 @@ class LauncherTest {
     }
 
     private fun <T : View> MainActivity.findViewWithTag(tag: String): T = window.decorView.findViewWithTag(tag)
+
+    private fun Drawable.renderAt(width: Int, height: Int): Bitmap =
+        Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888).also { bitmap ->
+            setBounds(0, 0, width, height)
+            draw(Canvas(bitmap))
+        }
 }

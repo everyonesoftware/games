@@ -15,6 +15,7 @@
     <AppxGeneratePriEnabled Condition="'$(OS)' != 'Windows_NT'">false</AppxGeneratePriEnabled>
     <AppxGeneratePrisForPortableLibrariesEnabled>false</AppxGeneratePrisForPortableLibrariesEnabled>
     <ApplicationManifest>app.manifest</ApplicationManifest>
+    <ApplicationIcon>Assets/Games.ico</ApplicationIcon>
     <DefineConstants>$(DefineConstants);DISABLE_XAML_GENERATED_MAIN</DefineConstants>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
@@ -27,6 +28,9 @@
     <ProjectReference Include="../Games.Core/Games.Core.csproj" />
     <PackageReference Include="Microsoft.WindowsAppSDK.WinUI" Version="1.8.260803003" />
     <EmbeddedResource Include="Shell.xaml" LogicalName="Games.App.Shell.xaml" />
+    <None Remove="Assets/Games.ico;Assets/Games.png" />
+    <Content Remove="Assets/Games.ico;Assets/Games.png" />
+    <Content Include="Assets/Games.ico;Assets/Games.png" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
     <AssemblyMetadata Include="GamesWindowsFeed" Value="$(GamesWindowsFeed)" Condition="'$(GamesWindowsFeed)' != ''" />
   </ItemGroup>
   <Target Name="PublishMergedWinUIResources" AfterTargets="Publish" Condition="'$(OS)' == 'Windows_NT'">

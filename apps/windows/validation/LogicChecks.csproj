@@ -9,5 +9,6 @@
     <ProjectReference Include="../Games.Core/Games.Core.csproj" />
     <None Include="../Games.App/Shell.xaml" Link="Shell.xaml" CopyToOutputDirectory="PreserveNewest" />
     <None Include="../Games.App/MainWindow.cs" Link="MainWindow.cs.txt" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="../Games.App/Games.App.csproj" Link="Games.App.csproj.txt" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 </Project>
