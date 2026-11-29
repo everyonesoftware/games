@@ -7,10 +7,10 @@ A local-first game library with a self-hosted web server and native clients. The
 <!-- games-downloads:start -->
 | Platform | Version | Download | Status |
 | --- | --- | --- | --- |
-| Web / Docker | 0.1.7 | [Deploy](#run-the-web-app) · `ghcr.io/everyonesoftware/games:0.1.7` | Private GHCR package |
-| Windows x64 | 0.1.3 | [Installer](https://github.com/everyonesoftware/games/releases/download/v0.1.3/Games-Windows-0.1.3.exe) · [SHA-256](https://github.com/everyonesoftware/games/releases/download/v0.1.3/Games-Windows-0.1.3.exe.sha256) | Unsigned |
-| Android | 0.1.3 | [APK](https://github.com/everyonesoftware/games/releases/download/v0.1.3/Games-Android-0.1.3.apk) · [SHA-256](https://github.com/everyonesoftware/games/releases/download/v0.1.3/Games-Android-0.1.3.apk.sha256) | Signed |
-| Android TV | 0.1.3 | [APK](https://github.com/everyonesoftware/games/releases/download/v0.1.3/Games-Android-TV-0.1.3.apk) · [SHA-256](https://github.com/everyonesoftware/games/releases/download/v0.1.3/Games-Android-TV-0.1.3.apk.sha256) | Signed |
+| Web / Docker | 0.1.10 | [Deploy](#run-the-web-app) · `ghcr.io/everyonesoftware/games:0.1.10` | Private GHCR package |
+| Windows x64 | 0.1.10 | [Installer](https://github.com/everyonesoftware/games/releases/download/v0.1.10/Games-Windows-0.1.10.exe) · [SHA-256](https://github.com/everyonesoftware/games/releases/download/v0.1.10/Games-Windows-0.1.10.exe.sha256) | Unsigned |
+| Android | 0.1.10 | [APK](https://github.com/everyonesoftware/games/releases/download/v0.1.10/Games-Android-0.1.10.apk) · [SHA-256](https://github.com/everyonesoftware/games/releases/download/v0.1.10/Games-Android-0.1.10.apk.sha256) | Signed |
+| Android TV | 0.1.10 | [APK](https://github.com/everyonesoftware/games/releases/download/v0.1.10/Games-Android-TV-0.1.10.apk) · [SHA-256](https://github.com/everyonesoftware/games/releases/download/v0.1.10/Games-Android-TV-0.1.10.apk.sha256) | Signed |
 <!-- games-downloads:end -->
 
 ## Run the web app
