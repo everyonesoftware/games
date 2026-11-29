@@ -1,6 +1,6 @@
 # Games builds and publication
 
-`.github/workflows/ci.yml` uses one full-history validator, parallel Web/Docker, Windows, Android Phone and Android TV builds, then a serialized publisher. A SHA with N reachable commits is version `0.1.N` (Android versionCode `N`, release tag `v0.1.N`). Merge commits and any automated download-table commit count as Git history. CI checks the selected source and archive hashes; a stale job does not advance Latest. Pull requests build and verify without writing releases or packages.
+`.github/workflows/ci.yml` uses one full-history validator, parallel Web/Docker, Windows, Android Phone and Android TV builds, then a serialized publisher. A SHA with N reachable commits is version `0.1.N` (Android versionCode `N`, release tag `v0.1.N`). CI checks the selected source and archive hashes; a stale job does not advance Latest. Pull requests build and verify without writing releases or packages. The README links to GitHub Latest and is not rewritten by CI.
 
 Web goes to `ghcr.io/everyonesoftware/games` as the versioned image and `latest`. It is linked to this private repository through its OCI source label and the repository workflow token. The retained image is tested before upload and its immutable registry digest is checked after publication. This publishes a container image; it does not deploy it to a server.
 

@@ -222,7 +222,6 @@ jobs:
           WINDOWS_SELECTED: ${{ needs.validate.outputs.windows }}
           PHONE_SELECTED: ${{ needs.validate.outputs.phone }}
           TV_SELECTED: ${{ needs.validate.outputs.tv }}
-          WEB_SELECTED: ${{ needs.validate.outputs.web }}
         run: |
           set -euo pipefail
           tip=$(gh api "repos/$GH_REPO/git/ref/heads/main" --jq .object.sha)
@@ -230,11 +229,9 @@ jobs:
             echo 'Release skipped: a more recent main commit is responsible for unpublished changes.'
             exit 0
           fi
-          echo 'current=true' >> "$GITHUB_OUTPUT"
-          if [[ $WEB_RESULT == success ]]; then echo 'web=true' >> "$GITHUB_OUTPUT"
-          elif [[ $WEB_SELECTED == true ]]; then echo 'blocked=true' >> "$GITHUB_OUTPUT"; fi
+          if [[ $WEB_RESULT == success ]]; then echo 'web=true' >> "$GITHUB_OUTPUT"; fi
           if [[ $WINDOWS_RESULT != success && $WINDOWS_RESULT != skipped || $ANDROID_RESULT != success && $ANDROID_RESULT != skipped ]]; then
-            echo 'blocked=true' >> "$GITHUB_OUTPUT"; exit 0
+            exit 0
           fi
           # Rerun-all may retain older-attempt artifacts. Require and validate the selected set before writes.
           files=$(gh api --paginate "repos/$GH_REPO/actions/runs/$GITHUB_RUN_ID/artifacts?per_page=100" --jq '.artifacts[] | select(.expired == false) | .name')
@@ -244,7 +241,6 @@ jobs:
             if [[ ${!key} == true ]]; then
               if ! grep -Fxq "$platform" <<<"$files"; then
                 echo "::warning::Shared native release held: no eligible $platform artifact."
-                echo 'blocked=true' >> "$GITHUB_OUTPUT"
                 exit 0
               fi
               selected+=("$platform")
@@ -322,9 +318,6 @@ jobs:
         env:
           PLATFORMS: ${{ steps.eligible.outputs.native }}
         run: node scripts/native-release.mjs publish "$VERSION" "$SOURCE" "$RUNNER_TEMP/release/native" "$PLATFORMS"
-      - name: Refresh Current downloads
-        if: ${{ success() && steps.eligible.outputs.current == 'true' && steps.eligible.outputs.blocked != 'true' }}
-        run: bash scripts/current-downloads.sh "$SOURCE"
 
   services_notify:
     needs: release

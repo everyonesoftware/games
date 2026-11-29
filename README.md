@@ -4,14 +4,7 @@ A local-first game library with a self-hosted web server and native clients. Gam
 
 ## Current downloads
 
-<!-- games-downloads:start -->
-| Platform | Version | Download | Status |
-| --- | --- | --- | --- |
-| Web / Docker | 0.1.16 | [Deploy](#run-the-web-app) · `ghcr.io/everyonesoftware/games:0.1.16` | Private GHCR package |
-| Windows x64 | 0.1.12 | [Installer](https://github.com/everyonesoftware/games/releases/download/v0.1.12/Games-Windows-0.1.12.exe) · [SHA-256](https://github.com/everyonesoftware/games/releases/download/v0.1.12/Games-Windows-0.1.12.exe.sha256) | Unsigned |
-| Android | 0.1.12 | [APK](https://github.com/everyonesoftware/games/releases/download/v0.1.12/Games-Android-0.1.12.apk) · [SHA-256](https://github.com/everyonesoftware/games/releases/download/v0.1.12/Games-Android-0.1.12.apk.sha256) | Signed |
-| Android TV | 0.1.12 | [APK](https://github.com/everyonesoftware/games/releases/download/v0.1.12/Games-Android-TV-0.1.12.apk) · [SHA-256](https://github.com/everyonesoftware/games/releases/download/v0.1.12/Games-Android-TV-0.1.12.apk.sha256) | Signed |
-<!-- games-downloads:end -->
+[Latest release](https://github.com/everyonesoftware/games/releases/latest)
 
 ## Run the web app
 
@@ -49,7 +42,7 @@ go build -o /tmp/games-web .
 node tests/browser.mjs /tmp/games-web
 ```
 
-The browser suite needs Playwright and Chromium. For an existing installation, set `PLAYWRIGHT_MODULE` to its `index.mjs` and `CHROME_BIN` to the Chromium executable. See the native build links above for the Windows and Android checks.
+The browser suite needs Playwright and Chromium. For an existing installation, set `PLAYWRIGHT_MODULE` to its `index.mjs` and `CHROME_BIN` to the Chromium executable. See the [Windows](apps/windows/README.md) and [Android](apps/android/README.md) guides for native checks.
 
 ## Updates
 

@@ -9,8 +9,11 @@ const release = workflow.split('\n  release:\n')[1]?.split(/^  \w+:\n/m)[0];
 test('each native artifact downloads into its own directory even when selected alone', () => {
   for (const platform of ['windows','phone','tv']) assert.match(release,new RegExp(`name: ${platform}\\n +path: \\$\\{\\{ runner\\.temp \\}\\}/release/native/${platform}\\n`));
 });
-test('an incomplete release cannot advance main with a README commit', () => {
-  assert.match(workflow,/name: Refresh Current downloads\n +if: [^\n]*success\(\)[^\n]*blocked != 'true'/);
+test('README downloads use a single permanent link without a CI refresh', () => {
+  const readme = readFileSync(new URL('../README.md',import.meta.url),'utf8');
+  const downloads = readme.split('## Current downloads\n')[1]?.split(/^## /m)[0];
+  assert.equal(downloads?.trim(), '[Latest release](https://github.com/everyonesoftware/games/releases/latest)');
+  assert.doesNotMatch(workflow, /current-downloads\.sh|Refresh Current downloads/);
 });
 
 test('Services capture is advisory and bound to successful Web publication in the release job', () => {
