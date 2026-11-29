@@ -120,7 +120,14 @@ func (s *accountStore) changeAccount(w http.ResponseWriter, r *http.Request, use
 	}
 	next := maps.Clone(s.accounts)
 	next[username] = current
-	published, err := s.persist(next, false)
+	root, err := s.openDirectory()
+	if err != nil {
+		s.mu.Unlock()
+		apiFailure(w, 503, "account_store_unavailable")
+		return
+	}
+	defer root.Close()
+	published, err := s.persist(root, next, false)
 	if published {
 		s.accounts = next
 		if !create && password != "" {

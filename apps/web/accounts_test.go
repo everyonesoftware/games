@@ -17,16 +17,19 @@ const memberPassword = "test member password"
 
 func authFixture(t *testing.T) string {
 	t.Helper()
+	dir := emptyAuthFixture(t)
+	h := application(t.TempDir())
+	assertAPI(t, api(h, "POST", "/auth/setup", `{"username":"Fixture-Admin","password":"`+adminPassword+`"}`, nil), 201, "")
+	return dir
+}
+
+func emptyAuthFixture(t *testing.T) string {
+	t.Helper()
 	dir := t.TempDir()
-	file := filepath.Join(t.TempDir(), "password")
-	if err := os.WriteFile(file, []byte(adminPassword+"\n"), 0600); err != nil {
-		t.Fatal(err)
-	}
 	t.Setenv("GAMES_AUTH_DIR", dir)
-	t.Setenv("GAMES_ADMIN_USERNAME", "Fixture-Admin")
-	t.Setenv("GAMES_ADMIN_PASSWORD_FILE", file)
 	t.Setenv("GAMES_IMPORT_DIR", "")
 	t.Setenv("GAMES_ALLOWED_HOST", "")
+	t.Setenv("GAMES_ALLOW_REMOTE_SETUP", "")
 	return dir
 }
 
@@ -295,8 +298,6 @@ func TestAccountGrantRevokeAndRestart(t *testing.T) {
 	if err != nil || strings.Contains(string(data), newPassword) || strings.Contains(string(data), adminPassword) || strings.Contains(string(data), member.Value) {
 		t.Fatal("could not read account file or discovered plaintext secrets")
 	}
-	t.Setenv("GAMES_ADMIN_USERNAME", "different-admin")
-	t.Setenv("GAMES_ADMIN_PASSWORD_FILE", filepath.Join(t.TempDir(), "missing"))
 	h = application(loose)
 	assertAPI(t, api(h, "GET", "/auth/session", "", member), 401, "")
 	admin = loginAccount(t, h, "fixture-admin", adminPassword)

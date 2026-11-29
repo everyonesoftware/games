@@ -29,6 +29,8 @@ test('staging reloads the saved image before smoke, retries a reset, and records
   const uploadStatuses = [];
   let canUpload = false;
   let logins = 0;
+  const setupCalls = [];
+  let adminCreated = false;
   const sessions = new Map();
   let server;
   try {
@@ -50,12 +52,27 @@ test('staging reloads the saved image before smoke, retries a reset, and records
       }
       const account = req.headers.cookie?.split('games_session=')[1];
       const binding = req.headers['x-games-session'];
+      if (req.url === '/api/v1/auth/setup') {
+        setupCalls.push(req.method);
+        if (req.method === 'GET') return res.end(JSON.stringify({ required: !adminCreated }));
+        let body = '';
+        return req.setEncoding('utf8').on('data', (chunk) => { body += chunk; }).on('end', () => {
+          assert.equal(req.headers['x-games-request'], '1');
+          const { username, password } = JSON.parse(body);
+          assert.equal(username, 'admin');
+          assert.ok(password.length >= 12);
+          assert.equal(adminCreated, false);
+          adminCreated = true;
+          res.writeHead(201).end(JSON.stringify({ username, admin: true, canUpload: true }));
+        });
+      }
       if (req.url === '/api/v1/auth/login') {
         let body = '';
         return req.setEncoding('utf8').on('data', (chunk) => { body += chunk; }).on('end', () => {
           const { username, password } = JSON.parse(body);
           assert.ok(password.length >= 12);
           assert.equal(req.headers['x-games-request'], '1');
+          assert.equal(adminCreated, true);
           logins++;
           const sessionId = Buffer.alloc(32, logins).toString('base64url');
           sessions.set(username, sessionId);
@@ -118,8 +135,6 @@ case "$1 $2" in
   'container run')
     [[ $(<"$state") == loaded && "\${!#}" == "$EXPECTED_IMAGE" ]]
     [[ "$*" == *'target=/library,readonly'* && "$*" == *'type=volume,source=imports-id,target=/imports'* && "$*" == *'type=volume,source=accounts-id,target=/accounts'* ]]
-    if [[ ! -e $TMPDIR/container-removed ]]; then [[ "$*" == *'GAMES_ADMIN_PASSWORD_FILE='* ]];
-    else [[ "$*" != *'GAMES_ADMIN_PASSWORD_FILE='* ]]; fi
     printf 'container-id\\n' ;;
   *) printf 'Unexpected Docker command: %s\\n' "$*" >&2; exit 1 ;;
 esac
@@ -136,7 +151,8 @@ esac
     const [status] = await once(child, 'close');
     assert.equal(status, 0, stderr);
     assert.equal(healthRequests, 3);
-    assert.equal(logins, 3);
+    assert.deepEqual(setupCalls, ['GET', 'POST', 'GET', 'GET']);
+    assert.equal(logins, 4);
     assert.deepEqual(uploadStatuses, [401, 403, 201, 403]);
     assert.deepEqual((await readdir(temp)).sort(), ['accounts-id-removed', 'bin', 'container-removed', 'imports-id-removed', 'network-removed', 'out']);
     assert.deepEqual((await readdir(out)).sort(), ['image.tar.gz', 'web.json']);

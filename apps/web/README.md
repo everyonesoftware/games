@@ -1,6 +1,6 @@
 # Games web image
 
-For a local development build, [bootstrap the first administrator](#first-administrator) before using the normal start command:
+For a local development build, start the service and then [create the first administrator](#first-administrator):
 
 ```sh
 mkdir -p library
@@ -33,16 +33,13 @@ Compose binds to loopback, mounts the original library read-only, and stores acc
 
 ## First administrator
 
-On a fresh install, create a dedicated password file outside the checkout, containing one strong password of at least 12 bytes. Give the server identity (UID/GID `65532:65532` in Docker) read access and keep other users from reading the file. Use your password manager to generate and retain the password. Set `GAMES_BOOTSTRAP_PASSWORD_PATH` to the absolute path on the Docker host, then run from the repository root:
+Open the private web app and select **Create administrator account**. The first account becomes the default administrator and can create additional accounts in Settings. Keep access limited to the operator until setup is finished: anyone who can reach an uninitialized instance can claim that account. Then sign in normally; the setup form does not return on restart if the account volume is preserved.
 
-```sh
-mkdir -p library
-docker compose --env-file .env.example -f docker-compose.yml -f apps/web/compose.bootstrap.yml up -d --build
-```
+Browser setup is off by default when `GAMES_ALLOWED_HOST` is configured. Set up on loopback before enabling the proxy, or temporarily set `GAMES_ALLOW_REMOTE_SETUP=1` on the Games service **after restricting the private proxy to the operator**. Remove the variable after setup. Never use a public endpoint.
 
-Sign in as `admin` (or the `GAMES_ADMIN_USERNAME` you supplied). After confirming the login, rerun the normal Compose start without the bootstrap overlay to remove the file mount. If deploying a supporting image you already pulled, use `GAMES_IMAGE` and `--no-build --pull never` instead of `--build`. Preserve any upload overlay across recreations. Back up the accounts volume; bootstrap settings never reset an existing admin password.
+For a custom Docker stack, set `GAMES_AUTH_DIR` and mount a dedicated persistent writable volume there. The server runs as UID/GID `65532:65532`. Check the Games container logs if the setup screen says accounts are unavailable. Never delete existing account data to clear that error; fix the mount or restore from backup instead.
 
-For a standalone process, set `GAMES_AUTH_DIR` to a dedicated persistent writable directory, `GAMES_ADMIN_USERNAME` to the initial admin name, and `GAMES_ADMIN_PASSWORD_FILE` to the readable password file for the first start. Run `go run . -library ../../library` from `apps/web`. After confirming sign-in, omit the bootstrap variables on subsequent starts. See the [account contract](../../docs/accounts.md) for native client compatibility.
+For a standalone process, provision a dedicated persistent writable directory before starting Games (use mode `0700`), set `GAMES_AUTH_DIR` to that directory, and run `go run . -library ../../library` from `apps/web`. Then create the administrator in the web app. See the [account contract](../../docs/accounts.md) for native client compatibility.
 
 ## Sign-in behind private HTTPS
 

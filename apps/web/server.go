@@ -131,11 +131,24 @@ func application(dir string) http.Handler {
 
 func applicationWithImportStore(dir string, imports *importStore) http.Handler {
 	configuredHost := strings.TrimSpace(os.Getenv("GAMES_ALLOWED_HOST"))
-	accounts, err := openAccountStore(strings.TrimSpace(os.Getenv("GAMES_AUTH_DIR")), os.Getenv("GAMES_ADMIN_USERNAME"), os.Getenv("GAMES_ADMIN_PASSWORD_FILE"), dir, imports.dir)
+	allowSetup := configuredHost == "" || os.Getenv("GAMES_ALLOW_REMOTE_SETUP") == "1"
+	accounts, err := openAccountStore(strings.TrimSpace(os.Getenv("GAMES_AUTH_DIR")), dir, imports.dir)
 	if err != nil {
-		log.Print("Games accounts unavailable; check account directory and bootstrap configuration")
+		log.Printf("Games accounts unavailable: %v", err)
+	} else if len(accounts.accounts) == 0 {
+		if allowSetup {
+			log.Print("Games first-run setup is ready; open the private Games web app to create the administrator")
+		} else {
+			log.Print("Games first-run setup is disabled for proxy deployments; use loopback or enable GAMES_ALLOW_REMOTE_SETUP=1 while only the operator can reach Games")
+		}
 	}
 	mux := http.NewServeMux()
+	mux.HandleFunc("GET /api/v1/auth/setup", func(w http.ResponseWriter, r *http.Request) {
+		accounts.setupStatus(w, allowSetup)
+	})
+	mux.HandleFunc("POST /api/v1/auth/setup", func(w http.ResponseWriter, r *http.Request) {
+		accounts.setupAdmin(w, r, allowSetup)
+	})
 	mux.HandleFunc("POST /api/v1/auth/login", func(w http.ResponseWriter, r *http.Request) {
 		accounts.login(w, r, configuredHost)
 	})

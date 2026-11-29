@@ -8,14 +8,14 @@ A local-first game library with a self-hosted web server and native clients. Gam
 
 ## Run the web app
 
-Create `library/` at the repository root and add supported files at its top level, or set `GAMES_LIBRARY_DIR` in a copy of `.env.example`. The scanner recognizes `.sfc`, `.smc`, `.cue`, `.chd`, `.pbp`, and `.gba`. It indexes names only and does not validate file contents. On a new installation, [bootstrap a Games administrator](apps/web/README.md#first-administrator) before starting the normal Compose service.
+Create `library/` at the repository root and add supported files at its top level, or set `GAMES_LIBRARY_DIR` in a copy of `.env.example`. The scanner recognizes `.sfc`, `.smc`, `.cue`, `.chd`, `.pbp`, and `.gba`. It indexes names only and does not validate file contents.
 
 ```sh
 mkdir -p library
 docker compose --env-file .env.example up --build
 ```
 
-Open `http://127.0.0.1:8080` and sign in. The example binds to loopback and mounts the library read-only. Use Docker Engine 28+ or an independently verified firewall boundary with older versions. Keep the Compose project's default network free of untrusted peers. Do not expose the service publicly. Native clients require an operator-controlled, device-trusted private HTTPS endpoint and compatible releases that support accounts.
+Open `http://127.0.0.1:8080`. On a fresh install, [create the first administrator account](apps/web/README.md#first-administrator) before giving anyone else access. Then sign in. The example binds to loopback and mounts the library read-only. Use Docker Engine 28+ or an independently verified firewall boundary with older versions. Keep the Compose project's default network free of untrusted peers. Do not expose the service publicly. Native clients require an operator-controlled, device-trusted private HTTPS endpoint and compatible releases that support accounts.
 
 For private Tailscale access, keep Games bound to loopback and point Tailscale Serve at that listener. Set `GAMES_ALLOWED_HOST` in your Compose env file (or in the standalone server's environment) to the exact hostname from the Tailscale URL, without its scheme, port, or path. Rebuild and recreate the Compose service with your env file, then open the HTTPS URL from a device authorized by your tailnet policy and sign in to Games. Use Serve, not public Funnel.
 

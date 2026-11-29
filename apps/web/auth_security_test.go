@@ -100,7 +100,7 @@ func TestAccountStoreRejectsAmbiguousFile(t *testing.T) {
 }
 
 func TestMissingOrUnsafeAccountConfigurationFailsClosed(t *testing.T) {
-	for _, scenario := range []string{"missing", "same-as-library", "nonregular-password", "oversized-password", "insecure-account-file"} {
+	for _, scenario := range []string{"missing", "same-as-library", "unsafe-directory", "insecure-account-file"} {
 		t.Run(scenario, func(t *testing.T) {
 			store := authFixture(t)
 			loose := t.TempDir()
@@ -109,10 +109,8 @@ func TestMissingOrUnsafeAccountConfigurationFailsClosed(t *testing.T) {
 				t.Setenv("GAMES_AUTH_DIR", "")
 			case "same-as-library":
 				t.Setenv("GAMES_AUTH_DIR", loose)
-			case "nonregular-password":
-				t.Setenv("GAMES_ADMIN_PASSWORD_FILE", t.TempDir())
-			case "oversized-password":
-				if err := os.WriteFile(os.Getenv("GAMES_ADMIN_PASSWORD_FILE"), []byte(strings.Repeat("a", 257)+"\r\n"), 0600); err != nil {
+			case "unsafe-directory":
+				if err := os.Chmod(store, 0770); err != nil {
 					t.Fatal(err)
 				}
 			case "insecure-account-file":
@@ -230,7 +228,6 @@ func TestInitializedStoreInUnwritableDirectoryFailsClosed(t *testing.T) {
 	} else if !os.IsPermission(err) {
 		t.Fatal(err)
 	}
-	t.Setenv("GAMES_ADMIN_PASSWORD_FILE", "")
 	h = application(loose)
 	assertAPI(t, api(h, "POST", "/auth/login", `{"username":"fixture-admin","password":"`+adminPassword+`"}`, nil), 503, `{"error":"auth_unavailable"}`)
 	assertAPI(t, api(h, "GET", "/library", "", nil), 401, `{"error":"authentication_required"}`)

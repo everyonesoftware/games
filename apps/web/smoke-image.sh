@@ -46,11 +46,6 @@ volume=$(docker volume create "${temp##*/}-imports")
 accounts=$(docker volume create "${temp##*/}-accounts")
 admin_password=$(< /proc/sys/kernel/random/uuid)
 reader_password=$(< /proc/sys/kernel/random/uuid)
-printf '%s\n' "$admin_password" >"$temp/bootstrap"
-# The parent temp directory is private; the isolated packaged UID can read the bind file.
-chmod 444 "$temp/bootstrap"
-bootstrap=(--env GAMES_ADMIN_USERNAME=admin --env GAMES_ADMIN_PASSWORD_FILE=/bootstrap-password
-  --mount "type=bind,source=$temp/bootstrap,target=/bootstrap-password,readonly")
 request=(curl --disable --noproxy '*' --silent --show-error --max-time 5)
 mutation=(-H 'X-Games-Request: 1')
 json=(-H 'Content-Type: application/json')
@@ -65,7 +60,7 @@ expect() {
 start() {
   container=$(docker container run --detach --pull never --cidfile "$temp/cid" --network "$network" \
     --publish '127.0.0.1::8080' --read-only --cap-drop ALL --security-opt no-new-privileges:true \
-    --env GAMES_IMPORT_DIR=/imports --env GAMES_AUTH_DIR=/accounts "${bootstrap[@]}" \
+    --env GAMES_IMPORT_DIR=/imports --env GAMES_AUTH_DIR=/accounts \
     --mount "type=bind,source=$temp/library,target=/library,readonly" \
     --mount "type=volume,source=$accounts,target=/accounts" \
     --mount "type=volume,source=$volume,target=/imports" -- "$image")
@@ -90,6 +85,11 @@ login() {
 
 start
 expect 'Anonymous catalog' "$("${request[@]}" -o /dev/null -w '%{http_code}' "$base/api/v1/library")" 401
+expect 'Fresh install requires setup' "$("${request[@]}" --fail "$base/api/v1/auth/setup")" '{"required":true}'
+created=$(printf '{"username":"admin","password":"%s"}' "$admin_password" | \
+  "${request[@]}" --fail "${mutation[@]}" "${json[@]}" --data-binary @- "$base/api/v1/auth/setup")
+expect 'First account is administrator' "$created" '{"username":"admin","admin":true,"canUpload":true}'
+expect 'Setup closes after creation' "$("${request[@]}" --fail "$base/api/v1/auth/setup")" '{"required":false}'
 admin_session=$(login admin "$admin_password")
 admin=(--cookie "$temp/admin.cookies" -H "X-Games-Session: $admin_session")
 printf '{"username":"reader","password":"%s","canUpload":false}' "$reader_password" | \
@@ -132,8 +132,9 @@ grant false
 docker container rm -f "$container" >/dev/null
 container=
 rm -f -- "$temp/cid"
-bootstrap=()
 start
+expect 'Setup stays closed after container recreation' "$("${request[@]}" --fail "$base/api/v1/auth/setup")" '{"required":false}'
+admin_session=$(login admin "$admin_password")
 reader_session=$(login reader "$reader_password")
 reader=(--cookie "$temp/reader.cookies" -H "X-Games-Session: $reader_session")
 expect 'Catalog after container recreation' "$("${request[@]}" --fail "${reader[@]}" "$base/api/v1/library")" "$uploaded"

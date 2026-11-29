@@ -288,6 +288,7 @@ func (s *accountStore) authGate(next http.Handler, configuredHost string) http.H
 			return
 		}
 		public := r.Method == http.MethodPost && (r.URL.Path == "/api/v1/auth/login" || r.URL.Path == "/api/v1/auth/logout")
+		public = public || r.URL.Path == "/api/v1/auth/setup" && (r.Method == http.MethodGet || r.Method == http.MethodPost)
 		unsafe := r.Method != http.MethodGet && r.Method != http.MethodHead && r.Method != http.MethodOptions
 		session, active := s.resolve(r)
 		if !active && !public {

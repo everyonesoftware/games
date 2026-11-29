@@ -54,6 +54,8 @@ type authSession struct {
 
 type accountStore struct {
 	dir           string
+	dirInfo       os.FileInfo
+	syncDir       func(*os.Root) error
 	mu            sync.Mutex
 	mutation      sync.Mutex
 	accounts      map[string]credential
@@ -92,30 +94,25 @@ func newCredential(a account, password string) (credential, error) {
 	return credential{a, salt, key}, err
 }
 
-func readRegularFile(path string, max int, private bool) ([]byte, error) {
-	// Bootstrap can be a mounted secret symlink; the writable account store cannot.
-	stat := os.Stat
-	if private {
-		stat = os.Lstat
-	}
-	info, err := stat(path)
+func readAccountFile(root *os.Root) ([]byte, error) {
+	info, err := root.Lstat(accountFile)
 	if err != nil {
 		return nil, err
 	}
-	if !info.Mode().IsRegular() || info.Size() > int64(max) || (private && info.Mode().Perm() != 0600) {
+	if !info.Mode().IsRegular() || info.Size() > maxAccountFile || info.Mode().Perm() != 0600 {
 		return nil, errAccountConfig
 	}
-	f, err := os.Open(path)
+	f, err := root.Open(accountFile)
 	if err != nil {
-		return nil, err
+		return nil, errAccountConfig
 	}
 	defer f.Close()
 	opened, err := f.Stat()
 	if err != nil || !os.SameFile(info, opened) {
 		return nil, errAccountConfig
 	}
-	data, err := io.ReadAll(io.LimitReader(f, int64(max)+1))
-	if err != nil || len(data) > max || !utf8.Valid(data) {
+	data, err := io.ReadAll(io.LimitReader(f, maxAccountFile+1))
+	if err != nil || len(data) > maxAccountFile || !utf8.Valid(data) {
 		return nil, errAccountConfig
 	}
 	return data, nil
@@ -218,13 +215,13 @@ func containsDirectory(parent, child string) bool {
 	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
 }
 
-func openAccountStore(dir, username, passwordFile, libraryDir, importDir string) (*accountStore, error) {
+func openAccountStore(dir, libraryDir, importDir string) (*accountStore, error) {
 	if dir == "" {
-		return nil, errAccountConfig
+		return nil, errors.New("GAMES_AUTH_DIR is not configured")
 	}
 	dir, err := directoryPath(dir)
 	if err != nil {
-		return nil, err
+		return nil, errors.New("could not resolve the configured account directory")
 	}
 	for _, other := range []string{libraryDir, importDir} {
 		if other == "" {
@@ -232,63 +229,63 @@ func openAccountStore(dir, username, passwordFile, libraryDir, importDir string)
 		}
 		path, err := directoryPath(other)
 		if err != nil {
-			return nil, err
+			return nil, errors.New("could not resolve the library or import directory")
 		}
 		if containsDirectory(dir, path) || containsDirectory(path, dir) {
-			return nil, errAccountConfig
+			return nil, errors.New("account directory must be separate from library and import storage")
 		}
 	}
-	if err = os.MkdirAll(dir, 0700); err != nil {
-		return nil, err
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return nil, errors.New("account directory could not be opened; check the persistent account volume")
 	}
-	info, err := os.Stat(dir)
+	defer root.Close()
+	info, err := root.Stat(".")
 	if err != nil || !info.IsDir() || info.Mode().Perm()&0022 != 0 {
-		return nil, errAccountConfig
+		return nil, errors.New("account directory is inaccessible or has unsafe permissions")
 	}
-	s := &accountStore{dir: dir, sessions: make(map[[sha256.Size]byte]authSession)}
-	data, err := readRegularFile(filepath.Join(dir, accountFile), maxAccountFile, true)
+	s := &accountStore{dir: dir, dirInfo: info, syncDir: syncAccountDirectory, sessions: make(map[[sha256.Size]byte]authSession)}
+	data, err := readAccountFile(root)
 	if err == nil {
 		s.accounts, err = decodeCredentials(data)
 		if err != nil {
-			return nil, err
+			return nil, errors.New("existing account file is invalid; restore a valid account store")
 		}
-		if err := checkAccountDirWritable(dir); err != nil {
-			return nil, err
-		}
-		return s, nil
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return nil, errors.New("existing account file cannot be read safely; check ownership and mode 0600")
 	}
-	if !errors.Is(err, os.ErrNotExist) {
-		return nil, err
+	if err := checkAccountDirWritable(root); err != nil {
+		return nil, errors.New("account directory is not writable")
 	}
-	username = normalizeUsername(username)
-	if username == "" || passwordFile == "" {
-		return nil, errAccountConfig
-	}
-	data, err = readRegularFile(passwordFile, maxPassword+2, false)
-	if err != nil {
-		return nil, err
-	}
-	// Strip a single trailing LF/CRLF from a line-oriented secret file; preserve all other spaces.
-	password := strings.TrimSuffix(string(data), "\n")
-	if len(password) != len(data) {
-		password = strings.TrimSuffix(password, "\r")
-	}
-	if !validPassword(password) || strings.ContainsAny(password, "\r\n\x00") {
-		return nil, errAccountConfig
-	}
-	c, err := newCredential(account{Username: username, Admin: true, CanUpload: true}, password)
-	if err != nil {
-		return nil, err
-	}
-	s.accounts = map[string]credential{username: c}
-	if _, err = s.persist(s.accounts, true); err != nil {
-		return nil, err
+	if err := s.validateDirectoryPath(); err != nil {
+		return nil, errors.New("account directory changed while opening the store")
 	}
 	return s, nil
 }
 
+func (s *accountStore) openDirectory() (*os.Root, error) {
+	root, err := os.OpenRoot(s.dir)
+	if err != nil {
+		return nil, err
+	}
+	info, err := root.Stat(".")
+	if err != nil || !os.SameFile(s.dirInfo, info) || info.Mode().Perm()&0022 != 0 {
+		root.Close()
+		return nil, errAccountConfig
+	}
+	return root, nil
+}
+
+func (s *accountStore) validateDirectoryPath() error {
+	info, err := os.Lstat(s.dir)
+	if err != nil || !os.SameFile(s.dirInfo, info) || info.Mode().Perm()&0022 != 0 {
+		return errAccountConfig
+	}
+	return nil
+}
+
 // The boolean reports whether the new state is already visible even if directory sync fails.
-func (s *accountStore) persist(accounts map[string]credential, bootstrap bool) (bool, error) {
+func (s *accountStore) persist(root *os.Root, accounts map[string]credential, first bool) (bool, error) {
 	records := make([]credential, 0, len(accounts))
 	for _, c := range accounts {
 		records = append(records, c)
@@ -297,30 +294,40 @@ func (s *accountStore) persist(accounts map[string]credential, bootstrap bool) (
 	if err != nil {
 		return false, err
 	}
-	return writeAccountFile(s.dir, filepath.Join(s.dir, accountFile), data, bootstrap)
+	return writeAccountFile(root, accountFile, data, first, s.syncDir)
 }
 
 // Exercise the same atomic replacement and sync as account edits without
 // rewriting a valid account file or relying on mode bits for mount permissions.
-func checkAccountDirWritable(dir string) error {
-	probe, err := os.CreateTemp(dir, ".accounts-check-*")
-	if err != nil {
-		return err
+func checkAccountDirWritable(root *os.Root) error {
+	probe := ".accounts-check-" + rand.Text()
+	published, err := writeAccountFile(root, probe, []byte("{}"), true, syncAccountDirectory)
+	if published {
+		err = errors.Join(err, root.Remove(probe))
 	}
-	if err = probe.Close(); err == nil {
-		_, err = writeAccountFile(dir, probe.Name(), []byte("{}"), false)
-	}
-	removeErr := os.Remove(probe.Name())
-	return errors.Join(err, removeErr)
+	return err
 }
 
-func writeAccountFile(dir, destination string, data []byte, bootstrap bool) (bool, error) {
-	temp, err := os.CreateTemp(dir, ".accounts-*")
+func writeAccountFile(root *os.Root, destination string, data []byte, first bool, syncDir func(*os.Root) error) (bool, error) {
+	name := ".accounts-" + rand.Text()
+	temp, err := root.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
 	if err != nil {
 		return false, err
 	}
-	defer os.Remove(temp.Name())
-	if _, err = temp.Write(data); err == nil {
+	defer root.Remove(name)
+	// A restrictive process umask may remove owner bits. Set the exact mode
+	// on the open file before publishing it, as restart requires mode 0600.
+	if err = temp.Chmod(0600); err == nil {
+		var info os.FileInfo
+		info, err = temp.Stat()
+		if err == nil && info.Mode().Perm() != 0600 {
+			err = errAccountConfig
+		}
+	}
+	if err == nil {
+		_, err = temp.Write(data)
+	}
+	if err == nil {
 		err = temp.Sync()
 	}
 	if closeErr := temp.Close(); err == nil {
@@ -329,19 +336,23 @@ func writeAccountFile(dir, destination string, data []byte, bootstrap bool) (boo
 	if err != nil {
 		return false, err
 	}
-	if bootstrap {
+	if first {
 		// Do not overwrite a store another process may have initialized.
-		err = os.Link(temp.Name(), destination)
+		err = root.Link(name, destination)
 	} else {
-		err = os.Rename(temp.Name(), destination)
+		err = root.Rename(name, destination)
 	}
 	if err != nil {
 		return false, err
 	}
-	parent, err := os.Open(dir)
+	return true, syncDir(root)
+}
+
+func syncAccountDirectory(root *os.Root) error {
+	dir, err := root.Open(".")
 	if err != nil {
-		return true, err
+		return err
 	}
-	defer parent.Close()
-	return true, parent.Sync()
+	defer dir.Close()
+	return dir.Sync()
 }

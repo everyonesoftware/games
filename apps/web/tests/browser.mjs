@@ -22,20 +22,19 @@ try {
   await mkdir(library);
   const imports = join(temp, 'imports');
   await mkdir(imports);
+  const accounts = join(temp, 'accounts');
+  await mkdir(accounts, { mode: 0o700 });
   const admin = 'browser-admin';
   const regular = 'browser-reader';
   const adminPassword = randomBytes(24).toString('hex');
   const regularPassword = randomBytes(24).toString('hex');
-  const adminPasswordFile = join(temp, 'admin-password');
-  await writeFile(adminPasswordFile, `${adminPassword}\n`, { mode: 0o600 });
   const listener = createServer().listen(0, '127.0.0.1');
   await once(listener, 'listening');
   const { port } = listener.address();
   await new Promise((done, reject) => listener.close((error) => error ? reject(error) : done()));
   const base = `http://127.0.0.1:${port}`;
   server = spawn(resolve(executable), ['-listen', `127.0.0.1:${port}`, '-library', library], {
-    stdio: 'inherit', env: { ...process.env, GAMES_IMPORT_DIR: imports, GAMES_AUTH_DIR: join(temp, 'accounts'),
-      GAMES_ADMIN_USERNAME: admin, GAMES_ADMIN_PASSWORD_FILE: adminPasswordFile },
+    stdio: 'inherit', env: { ...process.env, GAMES_IMPORT_DIR: imports, GAMES_AUTH_DIR: accounts, GAMES_ALLOWED_HOST: '' },
   });
   let spawnError;
   server.on('error', (error) => { spawnError = error; });
@@ -82,6 +81,40 @@ try {
     await target.getByRole('button', { name: 'Sign in' }).click();
     return (await reply).status();
   };
+
+  const setup = await browser.newPage({ viewport: { width: 390, height: 720 } });
+  setup.on('pageerror', (error) => errors.push(error.message));
+  try {
+    await setup.goto(`${base}/#settings`);
+    await setup.getByRole('heading', { name: 'Create your first account' }).waitFor({ timeout: 2500 });
+    await setup.getByText(/first account.*default administrator/i).waitFor();
+    assert.equal(await setup.getByRole('navigation').count(), 0);
+    const form = setup.locator('#setup-form');
+    await form.getByLabel('Username', { exact: true }).fill(admin.toUpperCase());
+    await form.getByLabel('Password', { exact: true }).fill(adminPassword);
+    await form.getByLabel('Confirm password').fill('different synthetic password');
+    await setup.getByRole('button', { name: 'Create administrator account' }).click();
+    await setup.getByText('Passwords do not match.').waitFor();
+    assert.deepEqual(await setup.request.get(`${base}/api/v1/auth/setup`).then((response) => response.json()), { required: true });
+    await form.getByLabel('Confirm password').fill(adminPassword);
+    await setup.getByRole('button', { name: 'Create administrator account' }).click();
+    await assertSignedOut(setup);
+    await setup.getByText('Administrator account created. Sign in to continue.').waitFor();
+    assert.equal(await setup.locator('#login-username').inputValue(), admin);
+    assert.equal(await setup.locator('#setup-password').inputValue(), '');
+    assert.equal(await submitLogin(setup, admin, adminPassword), 200);
+    await setup.getByRole('list', { name: 'Accounts' }).getByText(admin, { exact: true }).waitFor();
+    const logout = setup.waitForResponse((response) => response.url().endsWith('/api/v1/auth/logout'));
+    await setup.getByRole('button', { name: 'Sign out' }).click();
+    assert.equal((await logout).status(), 204);
+    await setup.reload();
+    await assertSignedOut(setup);
+    await setup.locator('#login-controls:enabled').waitFor();
+    assert.equal(await setup.getByRole('button', { name: 'Create administrator account' }).count(), 0);
+    console.log('Chromium PASS: the first-run form creates the only administrator and returns to normal sign-in.');
+  } finally {
+    await setup.close();
+  }
 
   const expires = await browser.newPage();
   expires.on('pageerror', (error) => errors.push(error.message));
@@ -185,7 +218,7 @@ try {
   await assertSignedOut(page);
   await page.locator('#login-controls:enabled').waitFor();
   page.off('request', recordInitialRequest);
-  assert.deepEqual(initialRequests, ['/api/v1/auth/session']);
+  assert.deepEqual(initialRequests, ['/api/v1/auth/session', '/api/v1/auth/setup']);
   for (const path of ['library', 'version', 'imports', 'accounts']) {
     assert.equal((await fetch(`${base}/api/v1/${path}`)).status, 401);
   }
@@ -195,7 +228,7 @@ try {
   await wrongLogin.waitFor();
   await assertSignedOut(page);
   assert.equal(await page.locator('#login-password').inputValue(), '');
-  const dismissLogin = page.getByRole('button', { name: 'Dismiss sign-in message' });
+  const dismissLogin = page.getByRole('button', { name: 'Dismiss account message' });
   assert.equal(await dismissLogin.textContent(), '×');
   const [closeBox, messageBox] = await Promise.all([dismissLogin.boundingBox(), wrongLogin.boundingBox()]);
   assert(closeBox.x >= messageBox.x + messageBox.width && closeBox.width >= 44 && closeBox.height >= 44, 'dismiss must sit to the right with a 44px target');

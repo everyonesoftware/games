@@ -19,8 +19,19 @@
           <button class="primary" type="submit">Sign in</button>
         </fieldset>
       </form>
-      <div class="status error notice" hidden><p id="login-notice" role="status"></p><button type="button" aria-label="Dismiss sign-in message">×</button></div>
-      <noscript><p>Games needs JavaScript to sign in.</p></noscript>
+      <form id="setup-form" class="stack" method="post" hidden>
+        <p>The first account becomes the default administrator. You can create other accounts in Settings after signing in.</p>
+        <fieldset id="setup-controls" class="stack" disabled>
+          <label>Username<input id="setup-username" name="username" autocomplete="username" minlength="3" maxlength="64" pattern="[A-Za-z0-9_\-]{3,64}" aria-describedby="setup-username-hint" required></label>
+          <small id="setup-username-hint">3–64 letters, numbers, hyphens or underscores.</small>
+          <label>Password<input id="setup-password" name="password" type="password" autocomplete="new-password" aria-describedby="setup-password-hint" required></label>
+          <small id="setup-password-hint">12–256 UTF-8 bytes.</small>
+          <label>Confirm password<input id="setup-confirm" type="password" autocomplete="new-password" required></label>
+          <button class="primary" type="submit">Create administrator account</button>
+        </fieldset>
+      </form>
+      <div class="status error notice" hidden><p id="login-notice" role="status"></p><button type="button" aria-label="Dismiss account message">×</button></div>
+      <noscript><p>Games needs JavaScript to set up an account or sign in.</p></noscript>
     </div>
   </main>
   <div id="private-shell" class="shell" hidden>

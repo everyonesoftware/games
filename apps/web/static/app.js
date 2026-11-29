@@ -24,7 +24,7 @@ function banner(id, focus) {
   return show;
 }
 
-const loginNotice = banner('login-notice', () => $('login-username'));
+const loginNotice = banner('login-notice', () => $($('setup-form').hidden ? 'login-username' : 'setup-username'));
 const libraryNotice = banner('library-notice', () => $('refresh').disabled ? $('library-title') : $('refresh'));
 const versionNotice = banner('update-status', () => $('check').disabled ? $('settings-title') : $('check'));
 const accountNotice = banner('account-notice', () => $('accounts-title'));
@@ -457,6 +457,86 @@ $('create-account').addEventListener('submit', (event) => {
   void manageAccounts('/api/v1/accounts', 'POST', {username, password, canUpload: $('account-upload').checked}, username, context);
 });
 
+function showAccountEntry(setup) {
+  $('setup-form').hidden = !setup;
+  $('setup-controls').disabled = !setup;
+  $('login-form').hidden = setup;
+  $('login-controls').disabled = setup;
+  $('sign-in-title').textContent = setup ? 'Create your first account' : 'Sign in';
+}
+
+const setupPath = '/api/v1/auth/setup';
+const accountStorageMessage = 'Games accounts are unavailable. Check the server logs and account volume configuration.';
+const operatorSetupMessage = 'First-run setup is restricted on this server. Ask the server operator to create the administrator account.';
+
+async function checkSetup() {
+  const response = await request(setupPath);
+  if (response.status === 503) throw new Error(accountStorageMessage);
+  if (response.status === 403 && (await response.json()).error === 'setup_requires_operator') throw new Error(operatorSetupMessage);
+  const data = await readJSON(response);
+  if (typeof data?.required !== 'boolean') throw new Error('Invalid setup status');
+  return data.required;
+}
+
+$('setup-form').addEventListener('submit', async (event) => {
+  event.preventDefault();
+  const controls = $('setup-controls');
+  if (controls.disabled || session) return;
+  const username = $('setup-username').value.toLowerCase();
+  const password = $('setup-password').value;
+  if (password !== $('setup-confirm').value) {
+    loginNotice('Passwords do not match.', true);
+    $('setup-confirm').focus();
+    return;
+  }
+  const bytes = new TextEncoder().encode(password).length;
+  if (bytes < 12 || bytes > 256) {
+    loginNotice('Use a password of 12–256 UTF-8 bytes.', true);
+    $('setup-password').focus();
+    return;
+  }
+  controls.disabled = true;
+  $('setup-password').value = $('setup-confirm').value = '';
+  loginNotice();
+  let retryAllowed = true;
+  const signInAfterSetup = (message) => {
+    $('setup-form').reset();
+    showAccountEntry(false);
+    $('login-username').value = username;
+    loginNotice(message);
+    $('login-password').focus();
+  };
+  try {
+    const response = await request(setupPath, {method: 'POST', body: {username, password}});
+    if (response.status === 409) {
+      if (!await checkSetup()) signInAfterSetup('First-run setup is complete. Sign in to continue.');
+      else loginNotice('Account setup is in progress. Try again shortly.', true);
+      return;
+    }
+    if (response.status === 400) {
+      loginNotice('Use a valid username and a password of 12–256 UTF-8 bytes.', true);
+      return;
+    }
+    if (response.status !== 201) throw new Error('Account creation unconfirmed');
+    const created = validateAccount(await readJSON(response));
+    if (created.username !== username || !created.admin || !created.canUpload) throw new Error('Unexpected administrator');
+    signInAfterSetup('Administrator account created. Sign in to continue.');
+  } catch {
+    const required = await checkSetup().catch(() => undefined);
+    if (required === false) signInAfterSetup('First-run setup is complete. Sign in to continue.');
+    else if (required === true) loginNotice('Could not create the account. Check the server logs before trying again.', true);
+    else {
+      retryAllowed = false;
+      loginNotice('Could not confirm account creation. Reload Games to check setup before trying again.', true);
+    }
+  } finally {
+    if (retryAllowed && !$('setup-form').hidden) {
+      controls.disabled = false;
+      $('setup-password').focus();
+    }
+  }
+});
+
 $('login-form').addEventListener('submit', async (event) => {
   event.preventDefault();
   const controls = $('login-controls');
@@ -474,6 +554,7 @@ $('login-form').addEventListener('submit', async (event) => {
         'Another tab has an active session. Reload to continue, or sign out there before switching accounts.' :
         'Incorrect username or password.', true);
     } else if (response.status === 429) loginNotice('Too many sign-in attempts. Try again later.', true);
+    else if (response.status === 503) loginNotice(accountStorageMessage, true);
     else {
       if (response.ok) sessionChanges.postMessage('changed');
       await startSession(validateSession(await readJSON(response)), true);
@@ -506,11 +587,12 @@ $('logout').addEventListener('click', async () => {
 async function restoreSession() {
   try {
     const response = await request('/api/v1/auth/session');
-    if (response.status !== 401) await startSession(validateSession(await readJSON(response)), false);
-  } catch {
-    loginNotice('Could not check your session. Sign in to try again.', true);
+    if (response.status === 401) showAccountEntry(await checkSetup());
+    else await startSession(validateSession(await readJSON(response)), false);
+  } catch (error) {
+    loginNotice([accountStorageMessage, operatorSetupMessage].includes(error.message) ? error.message : 'Could not check your session. Sign in to try again.', true);
   } finally {
-    $('login-controls').disabled = false;
+    if ($('setup-form').hidden) $('login-controls').disabled = false;
   }
 }
 

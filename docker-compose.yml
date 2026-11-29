@@ -5,6 +5,7 @@ services:
     pull_policy: build
     environment:
       GAMES_ALLOWED_HOST: "${GAMES_ALLOWED_HOST:-}"
+      GAMES_ALLOW_REMOTE_SETUP: "${GAMES_ALLOW_REMOTE_SETUP:-}"
       GAMES_AUTH_DIR: /accounts
     ports:
       - "127.0.0.1:${GAMES_PORT:-8080}:8080"
