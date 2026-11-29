@@ -1,8 +1,11 @@
+import { setupUpload } from './upload.js';
+
 const $ = (id) => document.getElementById(id);
 const platforms = new Map([['snes', 'SNES'], ['psx', 'PlayStation'], ['gba', 'Game Boy Advance']]);
 const maxCatalogBytes = 1 << 20;
 const maxGames = 2000;
 let games = null;
+let libraryGeneration = 0;
 
 async function getJSON(path, maxBytes) {
   const response = await fetch(path, {signal: AbortSignal.timeout(8000), cache: 'no-store'});
@@ -80,6 +83,7 @@ function renderGames() {
 }
 
 async function loadLibrary() {
+  const generation = ++libraryGeneration;
   const refresh = $('refresh');
   refresh.disabled = $('search').disabled = $('platform').disabled = true;
   $('library-status').classList.remove('error');
@@ -87,14 +91,17 @@ async function loadLibrary() {
   games = null;
   renderGames();
   try {
-    games = validateCatalog(await getJSON('/api/v1/library', maxCatalogBytes));
+    const items = validateCatalog(await getJSON('/api/v1/library', maxCatalogBytes));
+    if (generation !== libraryGeneration) return;
+    games = items;
     renderGames();
     $('search').disabled = $('platform').disabled = false;
   } catch {
+    if (generation !== libraryGeneration) return;
     $('library-status').classList.add('error');
     $('library-status').textContent = 'Library unavailable. Check the server folder or connection, then refresh.';
   } finally {
-    refresh.disabled = false;
+    if (generation === libraryGeneration) refresh.disabled = false;
   }
 }
 
@@ -114,14 +121,22 @@ async function loadVersion(manual = false) {
   }
 }
 
+const loadUpload = setupUpload({ $, platforms, getJSON, onImported: () => {
+  $('search').value = $('platform').value = '';
+  void loadLibrary();
+} });
+
 function navigate(moveFocus = false) {
-  const destination = location.hash === '#settings' ? 'settings' : 'library';
-  for (const id of ['library', 'settings']) {
+  const screens = ['library', 'add-games', 'settings'];
+  const hash = location.hash.slice(1);
+  const destination = screens.includes(hash) ? hash : 'library';
+  for (const id of screens) {
     $(id).hidden = id !== destination;
     const link = document.querySelector(`a[href="#${id}"]`);
     if (id === destination) link.setAttribute('aria-current', 'page');
     else link.removeAttribute('aria-current');
   }
+  if (destination === 'add-games') void loadUpload();
   if (moveFocus) $(`${destination}-title`).focus();
 }
 

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Exercise the packaged server against a disposable read-only library.
+# Exercise the packaged server against a disposable read-only library and upload volume.
 set -euo pipefail
 
 if (( $# != 3 )) || [[ ! $2 =~ ^0\.1\.[1-9][0-9]*$ || ! $3 =~ ^[0-9a-f]{40}$ ]]; then
@@ -15,7 +15,7 @@ if [[ $metadata != "https://github.com/everyonesoftware/games $source_sha $versi
 fi
 
 temp=$(mktemp -d "${TMPDIR:-/tmp}/games-smoke.XXXXXXXX")
-network= container=
+network= container= volume=
 cleanup() {
   local status=$?
   trap - EXIT
@@ -27,6 +27,7 @@ cleanup() {
     docker container rm -f "$container" >/dev/null || status=1
   fi
   if [[ -n $network ]]; then docker network rm "$network" >/dev/null || status=1; fi
+  if [[ -n $volume ]]; then docker volume rm "$volume" >/dev/null || status=1; fi
   rm -rf -- "$temp" || status=1
   exit "$status"
 }
@@ -40,12 +41,9 @@ fixture=Smoke_Test.SFC
 printf 'Not ROM data\n' >"$temp/library/$fixture"
 printf 'Unsupported file\n' >"$temp/library/Ignored.txt"
 network=$(docker network create --driver bridge "${temp##*/}")
-container=$(docker container run --detach --pull never --cidfile "$temp/cid" --network "$network" \
-  --publish '127.0.0.1::8080' --read-only --cap-drop ALL --security-opt no-new-privileges:true \
-  --mount "type=bind,source=$temp/library,target=/library,readonly" -- "$image")
-address=$(docker container port "$container" 8080/tcp)
-[[ $address =~ ^127\.0\.0\.1:[0-9]+$ ]] || { printf 'Unexpected port mapping: %s\n' "$address" >&2; exit 1; }
-base=http://$address
+volume=$(docker volume create "${temp##*/}")
+GAMES_UPLOAD_TOKEN=$(< /proc/sys/kernel/random/uuid)
+export GAMES_UPLOAD_TOKEN
 request=(curl --disable --noproxy '*' --silent --show-error --max-time 5)
 
 expect() {
@@ -55,10 +53,22 @@ expect() {
   fi
 }
 
-# Docker can establish a TCP connection before the app is ready, then reset it.
-health=$("${request[@]}" --fail --retry 15 --retry-all-errors --retry-delay 1 --retry-max-time 20 "$base/healthz")
-expect /healthz "$health" '{"status":"ok"}'
-docker container exec "$container" /games -healthcheck
+start() {
+  container=$(docker container run --detach --pull never --cidfile "$temp/cid" --network "$network" \
+    --publish '127.0.0.1::8080' --read-only --cap-drop ALL --security-opt no-new-privileges:true \
+    --env GAMES_IMPORT_DIR=/imports --env GAMES_UPLOAD_TOKEN \
+    --mount "type=bind,source=$temp/library,target=/library,readonly" \
+    --mount "type=volume,source=$volume,target=/imports" -- "$image")
+  address=$(docker container port "$container" 8080/tcp)
+  [[ $address =~ ^127\.0\.0\.1:[0-9]+$ ]] || { printf 'Unexpected port mapping: %s\n' "$address" >&2; exit 1; }
+  base=http://$address
+  # Docker can establish a TCP connection before the app is ready, then reset it.
+  health=$("${request[@]}" --fail --retry 15 --retry-all-errors --retry-delay 1 --retry-max-time 20 "$base/healthz")
+  expect /healthz "$health" '{"status":"ok"}'
+  docker container exec "$container" /games -healthcheck
+}
+
+start
 served_version=$("${request[@]}" --fail "$base/api/v1/version")
 expect /api/v1/version "$served_version" "{\"version\":\"$version\"}"
 id=$(printf '%s' "$fixture" | sha256sum)
@@ -68,8 +78,25 @@ file_status=$("${request[@]}" --output /dev/null --write-out '%{http_code}' "$ba
 expect "game file HTTP status" "$file_status" 404
 index=$("${request[@]}" --fail "$base/")
 [[ $index == *'<title>Games</title>'* ]] || { printf 'Missing Games page title.\n' >&2; exit 1; }
-for asset in app.js styles.css favicon.svg; do
+for asset in app.js upload.js styles.css favicon.svg; do
   body=$("${request[@]}" --fail "$base/$asset")
   [[ -n $body ]] || { printf 'Empty asset: %s\n' "$asset" >&2; exit 1; }
 done
+printf 'Synthetic upload smoke bytes\n' >"$temp/upload.gba"
+manifest='{"games":[{"title":"Upload Smoke","platform":"gba","files":["upload.gba"]}]}'
+upload=(--form-string "manifest=$manifest" --form "file=@$temp/upload.gba")
+unauthorized=$("${request[@]}" --output /dev/null --write-out '%{http_code}' "${upload[@]}" "$base/api/v1/imports")
+expect 'Unauthorized upload' "$unauthorized" 401
+receipt=$("${request[@]}" --fail -H "Authorization: Bearer $GAMES_UPLOAD_TOKEN" "${upload[@]}" "$base/api/v1/imports")
+[[ $receipt == *'"title":"Upload Smoke","platform":"gba"'* && $receipt == *'"skipped":0}' ]] || { printf 'Missing upload receipt\n' >&2; exit 1; }
+uploaded=$("${request[@]}" --fail "$base/api/v1/library")
+[[ $uploaded == *'"title":"Upload Smoke","platform":"gba"'* && $uploaded == *'"title":"Smoke Test","platform":"snes"'* ]] || { printf 'Missing uploaded or original library record\n' >&2; exit 1; }
+docker container rm -f "$container" >/dev/null
+container=
+rm -f -- "$temp/cid"
+unset GAMES_UPLOAD_TOKEN  # The next process can still read imports with writes disabled.
+start
+expect 'Catalog after container recreation' "$("${request[@]}" --fail "$base/api/v1/library")" "$uploaded"
+disabled=$("${request[@]}" --output /dev/null --write-out '%{http_code}' "${upload[@]}" "$base/api/v1/imports")
+expect 'Upload after disabling writes' "$disabled" 403
 printf 'Games image smoke passed: %s\n' "$image"

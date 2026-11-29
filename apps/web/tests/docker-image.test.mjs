@@ -25,21 +25,34 @@ test('build rejects a version that does not match Git before invoking Docker', (
 test('staging reloads the saved image before smoke, retries a reset, and records archive integrity', async () => {
   const temp = await mkdtemp(join(tmpdir(), 'games-image-test-'));
   let healthRequests = 0;
+  let committed = false;
+  const uploadStatuses = [];
   let server;
   try {
     const id = createHash('sha256').update('Smoke_Test.SFC').digest('hex');
+    const uploaded = { id: 'fixture-upload', title: 'Upload Smoke', platform: 'gba' };
+    const loose = { id, title: 'Smoke Test', platform: 'snes' };
     const responses = {
       '/': '<title>Games</title>',
       '/app.js': 'console.log("games");',
+      '/upload.js': 'console.log("uploads");',
       '/styles.css': 'body {}',
       '/favicon.svg': '<svg/>',
       '/api/v1/version': JSON.stringify({ version }),
-      '/api/v1/library': JSON.stringify({ games: [{ id, title: 'Smoke Test', platform: 'snes' }] }),
     };
     server = createServer((req, res) => {
       if (req.url === '/healthz') {
         if (++healthRequests === 1) return req.socket.resetAndDestroy();
         return res.end('{"status":"ok"}');
+      }
+      if (req.url === '/api/v1/library') return res.end(JSON.stringify({ games: committed ? [loose, uploaded] : [loose] }));
+      if (req.url === '/api/v1/imports' && req.method === 'POST') {
+        const status = committed ? 403 : req.headers.authorization?.startsWith('Bearer ') ? 201 : 401;
+        uploadStatuses.push(status);
+        return req.setEncoding('utf8').on('data', () => {}).on('end', () => {
+          if (status === 201) committed = true;
+          res.writeHead(status).end(status === 201 ? JSON.stringify({ added: [uploaded], skipped: 0 }) : '{}');
+        });
       }
       if (Object.hasOwn(responses, req.url)) return res.end(responses[req.url]);
       res.writeHead(404).end();
@@ -65,10 +78,17 @@ case "$1 $2" in
   'image load') [[ ! -e $state && $(gzip -dc -- "\${!#}") == 'test archive' ]]; printf 'loaded' > "$state" ;;
   'network create') printf 'network-id\\n' ;;
   'network rm') touch "$TMPDIR/network-removed" ;;
+  'volume create') printf 'volume-id\\n' ;;
+  'volume rm') [[ "$3" == volume-id ]]; touch "$TMPDIR/volume-removed" ;;
   'container rm') touch "$TMPDIR/container-removed" ;;
   'container exec'|'container logs') ;;
   'container port') printf '127.0.0.1:%s\\n' "$TEST_PORT" ;;
-  'container run') [[ $(<"$state") == loaded && "\${!#}" == "$EXPECTED_IMAGE" ]]; printf 'container-id\\n' ;;
+  'container run')
+    [[ $(<"$state") == loaded && "\${!#}" == "$EXPECTED_IMAGE" ]]
+    [[ "$*" == *'target=/library,readonly'* && "$*" == *'type=volume,source=volume-id,target=/imports'* ]]
+    if [[ ! -e $TMPDIR/container-removed ]]; then [[ -n $GAMES_UPLOAD_TOKEN ]];
+    else [[ ! -v GAMES_UPLOAD_TOKEN ]]; fi
+    printf 'container-id\\n' ;;
   *) printf 'Unexpected Docker command: %s\\n' "$*" >&2; exit 1 ;;
 esac
 `, { mode: 0o755 });
@@ -83,8 +103,9 @@ esac
     child.stderr.setEncoding('utf8').on('data', (chunk) => { stderr += chunk; });
     const [status] = await once(child, 'close');
     assert.equal(status, 0, stderr);
-    assert.equal(healthRequests, 2);
-    assert.deepEqual((await readdir(temp)).sort(), ['bin', 'container-removed', 'network-removed', 'out']);
+    assert.equal(healthRequests, 3);
+    assert.deepEqual(uploadStatuses, [401, 201, 403]);
+    assert.deepEqual((await readdir(temp)).sort(), ['bin', 'container-removed', 'network-removed', 'out', 'volume-removed']);
     assert.deepEqual((await readdir(out)).sort(), ['image.tar.gz', 'web.json']);
     const archive = await readFile(join(out, 'image.tar.gz'));
     assert.equal(gunzipSync(archive).toString(), 'test archive');

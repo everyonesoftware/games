@@ -1,6 +1,6 @@
 # Games
 
-A local-first game library with a self-hosted web server and native clients. The first development build indexes a real, read-only library. It does not launch emulators, transfer game files, or sync saves yet.
+A local-first game library with a self-hosted web server and native clients. Games Server indexes an existing library and can accept browser uploads when enabled. Emulator launch, game downloads to devices, and save sync are not implemented.
 
 ## Current downloads
 
@@ -34,6 +34,10 @@ To run without Docker:
 cd apps/web
 go run . -library ../../library
 ```
+
+### Add games in bulk
+
+On a private Games Server with uploads enabled, open **Add games**, choose or drop files, review the batch, enter the upload key, and select **Upload**. Imported games appear in the shared library. See [enable bulk upload](apps/web/README.md#enable-bulk-upload) for the private, opt-in setup and supported files.
 
 ## Validate
 

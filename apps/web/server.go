@@ -119,18 +119,28 @@ func sendJSON(w http.ResponseWriter, status int, value any) {
 }
 
 func application(dir string) http.Handler {
+	return applicationWithImportStore(dir, &importStore{
+		dir:      strings.TrimSpace(os.Getenv("GAMES_IMPORT_DIR")),
+		token:    os.Getenv("GAMES_UPLOAD_TOKEN"),
+		syncRoot: func(root *os.Root) error { return syncImportDir(root, ".") },
+	})
+}
+
+func applicationWithImportStore(dir string, imports *importStore) http.Handler {
 	configuredHost := strings.TrimSpace(os.Getenv("GAMES_ALLOWED_HOST"))
 	mux := http.NewServeMux()
+	mux.HandleFunc("GET /api/v1/imports", imports.capabilities)
+	mux.HandleFunc("POST /api/v1/imports", func(w http.ResponseWriter, r *http.Request) {
+		imports.upload(w, r, dir, configuredHost)
+	})
 	mux.HandleFunc("GET /api/v1/library", func(w http.ResponseWriter, _ *http.Request) {
-		games, err := catalog(dir)
+		games, err := imports.readCatalog(dir)
 		if err != nil {
 			sendJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "library_unavailable"})
 			return
 		}
-		body, err := json.Marshal(struct {
-			Games []game `json:"games"`
-		}{games})
-		if err != nil || len(body) > maxCatalogBytes {
+		body, err := catalogBody(games)
+		if err != nil {
 			sendJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "library_unavailable"})
 			return
 		}
@@ -146,6 +156,7 @@ func application(dir string) http.Handler {
 	for path, asset := range map[string][2]string{
 		"/{$}":         {"index.html", "text/html; charset=utf-8"},
 		"/app.js":      {"app.js", "text/javascript; charset=utf-8"},
+		"/upload.js":   {"upload.js", "text/javascript; charset=utf-8"},
 		"/styles.css":  {"styles.css", "text/css; charset=utf-8"},
 		"/favicon.svg": {"favicon.svg", "image/svg+xml"},
 	} {

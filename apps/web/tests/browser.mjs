@@ -19,12 +19,15 @@ let browser;
 let server;
 try {
   await mkdir(library);
+  const imports = join(temp, 'imports');
+  await mkdir(imports);
+  const uploadKey = 'synthetic-browser-upload-key-001';
   const listener = createServer().listen(0, '127.0.0.1');
   await once(listener, 'listening');
   const { port } = listener.address();
   await new Promise((done, reject) => listener.close((error) => error ? reject(error) : done()));
   const base = `http://127.0.0.1:${port}`;
-  server = spawn(resolve(executable), ['-listen', `127.0.0.1:${port}`, '-library', library], { stdio: 'inherit' });
+  server = spawn(resolve(executable), ['-listen', `127.0.0.1:${port}`, '-library', library], { stdio: 'inherit', env: { ...process.env, GAMES_IMPORT_DIR: imports, GAMES_UPLOAD_TOKEN: uploadKey } });
   let spawnError;
   server.on('error', (error) => { spawnError = error; });
   let ready = false;
@@ -100,6 +103,83 @@ try {
   await page.getByText('4 games', { exact: true }).waitFor();
   assert.deepEqual(errors, []);
   console.log('Chromium PASS: real empty → nonempty → unavailable → recovered API, search/filter, escaped titles, keyboard Settings, build version, and 320px layout.');
+
+  const uploads = [];
+  page.on('request', (r) => { if (r.method() === 'POST' && r.url().endsWith('/api/v1/imports')) uploads.push(r); });
+  await page.getByRole('link', { name: 'Add games' }).click();
+  await page.getByRole('heading', { name: 'Add games', exact: true }).waitFor();
+  await page.getByRole('button', { name: 'Choose files' }).waitFor();
+  const uploadFile = (name, data) => ({ name, mimeType: 'application/octet-stream', buffer: Buffer.from(data) });
+  await page.locator('#upload-files').setInputFiles([
+    uploadFile('Racer_A (Disc 1).chd', 'first disc'), uploadFile('Racer A (Disc 2).chd', 'unrelated disc'),
+    uploadFile('Game_A.gba', 'version one'), uploadFile('Game A.gba', 'version two'),
+  ]);
+  await page.getByText('Game_A.gba', { exact: true }).waitFor();
+  assert.equal(await page.getByText('Game A.gba', { exact: true }).count(), 1);
+  assert.equal(await page.getByText('2 discs grouped', { exact: true }).count(), 0);
+  assert.equal(await page.getByText('Missing or repeated disc number', { exact: true }).count(), 1);
+  await page.getByLabel('Upload key', { exact: true }).fill(uploadKey);
+  assert.equal(await page.getByRole('button', { name: 'Upload 3 games', exact: true }).isEnabled(), true);
+  await page.locator('#upload-files').setInputFiles(Array.from({ length: 33 }, (_, i) => uploadFile(`replacement-${i}.gba`, 'not uploaded')));
+  await page.getByText('The previous selection was cleared. Choose at most 32 files per batch.', { exact: true }).waitFor();
+  assert.equal(await page.locator('#upload-review').isVisible(), false, 'oversized replacement must clear the previous draft');
+  assert.equal(await page.locator('#upload-rows > li').count(), 0);
+  assert.equal(await page.locator('#upload-key').inputValue(), '');
+  assert.equal(await page.locator('#upload-submit').isEnabled(), false);
+  const uploadFiles = [
+    ['Island <&> (Disc 2).chd', 'second disc'], ['Island <&> (Disc 1).chd', 'first disc'],
+    ['Pocket Draft.bin', 'unknown platform bytes'], ['Not selected.gba', 'excluded bytes'], [`${'x'.repeat(251)}.cue`, 'unsupported'],
+  ].map(([name, data]) => uploadFile(name, data));
+  await page.locator('#upload-files').setInputFiles(uploadFiles);
+  await page.getByText('2 discs grouped', { exact: true }).waitFor();
+  assert.deepEqual(await page.locator('#upload-rows > li').filter({ hasText: '2 discs grouped' }).getByText(/\.chd$/).allTextContents(), [
+    'Island <&> (Disc 1).chd', 'Island <&> (Disc 2).chd',
+  ]);
+  await page.getByText('Needs platform', { exact: true }).waitFor();
+  await page.getByText('Unsupported file type', { exact: true }).waitFor();
+  assert.equal(await page.locator('#upload-key').inputValue(), '', 'a new review must not reuse the old key');
+  assert.equal(uploads.length, 0, 'choosing files must not send them');
+  await page.getByLabel('Platform for Pocket Draft').selectOption('gba');
+  await page.getByRole('checkbox', { name: 'Include Not selected' }).uncheck();
+  assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), 'unexpected review overflow');
+  assert.equal(await page.getByText(uploadFiles[4].name, { exact: true }).count(), 1);
+  if (process.env.GAMES_UPLOAD_SCREENSHOT) await page.screenshot({ path: process.env.GAMES_UPLOAD_SCREENSHOT, fullPage: true });
+  await page.getByLabel('Upload key', { exact: true }).fill('wrong');
+  await page.getByRole('button', { name: 'Upload 2 games' }).press('Enter');
+  await page.getByText('The upload key was rejected.', { exact: true }).waitFor();
+  await page.getByRole('button', { name: 'Dismiss upload message', exact: true }).click();
+  assert.equal(await page.getByText('The upload key was rejected.', { exact: true }).isVisible(), false);
+  await page.getByLabel('Upload key', { exact: true }).fill(uploadKey);
+  await page.getByRole('button', { name: 'Upload 2 games' }).click();
+  await page.getByRole('heading', { name: '2 games added' }).waitFor();
+  assert.equal(uploads.length, 2);
+  await page.getByRole('link', { name: 'View library' }).click();
+  await page.getByText('6 games', { exact: true }).waitFor();
+  assert.equal(await page.locator('#games li').filter({ hasText: 'Island <&>' }).count(), 1);
+  assert.equal(await page.locator('#games li').filter({ hasText: 'Pocket Draft' }).count(), 1);
+  assert.equal(await page.locator('#games li').filter({ hasText: 'Not selected' }).count(), 0);
+  await page.reload();
+  await page.getByText('6 games', { exact: true }).waitFor();
+  assert.equal(await page.locator('#games li').filter({ hasText: 'Pocket Draft' }).count(), 1);
+  assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), 'unexpected upload workflow overflow');
+  await page.getByRole('link', { name: 'Add games' }).click();
+  await page.getByRole('button', { name: 'Choose files' }).waitFor();
+  const dropped = await page.evaluateHandle(() => {
+    const payload = new DataTransfer();
+    payload.items.add(new File(['unknown platform bytes'], 'Renamed.gba'));
+    payload.items.add(new File(['missing disc'], 'Incomplete (Disc 2).chd'));
+    return payload;
+  });
+  await page.locator('#upload-drop').dispatchEvent('drop', { dataTransfer: dropped });
+  await page.getByText('Missing or repeated disc number', { exact: true }).waitFor();
+  await dropped.dispose();
+  await page.getByLabel('Upload key', { exact: true }).fill(uploadKey);
+  await page.getByRole('button', { name: 'Upload 1 game', exact: true }).click();
+  await page.getByRole('heading', { name: 'No new games added' }).waitFor();
+  await page.getByText('1 duplicate skipped.', { exact: true }).waitFor();
+  assert.equal(uploads.length, 3);
+  assert.deepEqual(errors, []);
+  console.log('Chromium PASS: real upload review, raw-stem CHD grouping and filename order, oversized replacement reset, drag and drop, platform assignment, deselection, rejected key, dismiss, library readback, duplicate retry, and 320px upload UI.');
 
   // Keep the real embedded app, but supply contract fixtures over HTTP. Writing
   // before ending the response makes it chunked, without a Content-Length hint.

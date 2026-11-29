@@ -15,6 +15,7 @@
       <p class="rail-label">Games Server</p>
       <nav aria-label="Main navigation">
         <a href="#library" aria-current="page">Library</a>
+        <a href="#add-games">Add games</a>
         <a href="#settings">Settings</a>
       </nav>
     </aside>
@@ -28,6 +29,46 @@
         </div>
         <p id="library-status" class="status" role="status">Loading library…</p>
         <ul id="games" class="games" aria-label="Games" hidden></ul>
+      </section>
+      <section id="add-games" aria-labelledby="add-games-title" hidden>
+        <p class="eyebrow">YOUR COLLECTION / BULK UPLOAD</p>
+        <h1 id="add-games-title" tabindex="-1">Add games</h1>
+        <p id="upload-availability" class="muted" role="status"></p>
+        <div id="upload-drop" class="panel upload-drop" hidden>
+          <h2>Drop game files here</h2>
+          <p id="upload-limits" class="muted"></p>
+          <button id="pick-files" type="button">Choose files</button>
+          <input id="upload-files" type="file" multiple hidden>
+          <p class="muted">Choose standalone game files. For PlayStation CHDs, name a set <samp>Game (Disc 1).chd</samp>, <samp>Game (Disc 2).chd</samp>, and so on.</p>
+        </div>
+        <div id="upload-notice" class="status error upload-notice" hidden>
+          <p id="upload-notice-text" role="status"></p>
+          <button id="dismiss-upload-notice" type="button" aria-label="Dismiss upload message">×</button>
+        </div>
+        <section id="upload-review" class="panel" aria-labelledby="review-title" hidden>
+          <h2 id="review-title" tabindex="-1">Review games</h2>
+          <p class="muted">Only selected games will be sent. The server skips content it has already imported.</p>
+          <fieldset id="upload-controls" class="upload-controls" aria-label="Games and upload key">
+            <ul id="upload-rows" class="upload-rows" aria-label="Games to review"></ul>
+            <label class="upload-key">Upload key<input id="upload-key" type="password" autocomplete="off" maxlength="256" spellcheck="false" aria-describedby="upload-key-help"></label>
+            <small id="upload-key-help" class="muted">Get this key from your Games Server operator. It isn’t saved by Games.</small>
+          </fieldset>
+          <div class="upload-actions">
+            <p id="upload-summary" class="muted" role="status"></p>
+            <button id="upload-submit" class="primary" type="button" disabled>Upload games</button>
+          </div>
+          <div id="upload-transfer" class="upload-transfer" hidden>
+            <p id="upload-progress-text" role="status" tabindex="-1"></p>
+            <progress id="upload-progress" max="1" aria-label="Upload progress"></progress>
+          </div>
+        </section>
+        <section id="upload-result" class="panel" aria-labelledby="upload-result-title" hidden>
+          <p class="eyebrow">IMPORT COMPLETE</p>
+          <h2 id="upload-result-title" tabindex="-1"></h2>
+          <p id="upload-skipped" class="muted"></p>
+          <ul id="upload-added"></ul>
+          <a href="#library">View library</a>
+        </section>
       </section>
       <section id="settings" aria-labelledby="settings-title" hidden>
         <p class="eyebrow">GAMES SERVER</p>

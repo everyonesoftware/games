@@ -1,0 +1,273 @@
+package main
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"mime/multipart"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"testing"
+)
+
+const fixtureToken = "synthetic-upload-test-credential-001"
+
+func importRequest(t *testing.T, app http.Handler, manifest, token, origin string, files ...string) *httptest.ResponseRecorder {
+	t.Helper()
+	var body bytes.Buffer
+	writer := multipart.NewWriter(&body)
+	if err := writer.WriteField("manifest", manifest); err != nil {
+		t.Fatal(err)
+	}
+	for _, content := range files {
+		part, err := writer.CreateFormFile("file", "payload")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err = part.Write([]byte(content)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := writer.Close(); err != nil {
+		t.Fatal(err)
+	}
+	r := httptest.NewRequest("POST", "http://localhost:8080/api/v1/imports", &body)
+	r.Header.Set("Content-Type", writer.FormDataContentType())
+	if token != "" {
+		r.Header.Set("Authorization", "Bearer "+token)
+	}
+	if origin != "" {
+		r.Header.Set("Origin", origin)
+	}
+	w := httptest.NewRecorder()
+	app.ServeHTTP(w, r)
+	return w
+}
+
+func TestBulkImportSurvivesNewApplication(t *testing.T) {
+	loose, store := t.TempDir(), t.TempDir()
+	t.Setenv("GAMES_IMPORT_DIR", store)
+	t.Setenv("GAMES_UPLOAD_TOKEN", fixtureToken)
+	if err := os.WriteFile(filepath.Join(loose, "Classic.sfc"), []byte("existing"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	h := application(loose)
+	m := `{"games":[{"title":"New <&> Game","platform":"gba","files":["new.bin"]},{"title":"Two Disc Set","platform":"psx","files":["disc1.chd","disc2.chd"]}]}`
+	r := importRequest(t, h, m, fixtureToken, "http://localhost:8080", "cartridge", "disc one", "disc two")
+	if r.Code != 201 {
+		t.Fatalf("expected committed import, got %d %s", r.Code, r.Body)
+	}
+	var receipt struct {
+		Added   []game
+		Skipped int
+	}
+	if err := json.Unmarshal(r.Body.Bytes(), &receipt); err != nil || len(receipt.Added) != 2 || receipt.Skipped != 0 {
+		t.Fatalf("bad receipt: %s", r.Body)
+	}
+	t.Setenv("GAMES_UPLOAD_TOKEN", "")
+	fresh := application(loose)
+	r = request(fresh, "GET", "/api/v1/library", "localhost:8080")
+	var library struct{ Games []game }
+	if err := json.Unmarshal(r.Body.Bytes(), &library); r.Code != 200 || err != nil || len(library.Games) != 3 {
+		t.Fatalf("wrong readback: %d %s", r.Code, r.Body)
+	}
+	for _, g := range receipt.Added {
+		found := false
+		for _, item := range library.Games {
+			found = found || item == g
+		}
+		if !found {
+			t.Fatalf("missing %v in %v", g, library.Games)
+		}
+	}
+	var payloads []string
+	if err := filepath.WalkDir(store, func(path string, entry os.DirEntry, err error) error {
+		if err != nil || entry.IsDir() || filepath.Ext(path) == ".json" {
+			return err
+		}
+		data, err := os.ReadFile(path)
+		payloads = append(payloads, string(data))
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if len(payloads) != 3 || !strings.Contains(strings.Join(payloads, "|"), "cartridge") || !strings.Contains(strings.Join(payloads, "|"), "disc two") {
+		t.Fatalf("wrong stored bytes: %q", payloads)
+	}
+	if r := request(fresh, "GET", "/new.bin", "localhost:8080"); r.Code != 404 {
+		t.Fatalf("game bytes exposed: %d", r.Code)
+	}
+	files, err := filepath.Glob(filepath.Join(store, "batch-*", "*.bin"))
+	if err != nil || len(files) != 1 {
+		t.Fatalf("expected one stored cartridge: %v %v", files, err)
+	}
+	if err := os.Remove(files[0]); err != nil {
+		t.Fatal(err)
+	}
+	if r := request(fresh, "GET", "/api/v1/library", "localhost:8080"); r.Code != 503 {
+		t.Fatalf("missing stored payload was indexed: %d %s", r.Code, r.Body)
+	}
+}
+
+func TestBulkImportAuthorizationAndRejectedBatches(t *testing.T) {
+	loose, store := t.TempDir(), t.TempDir()
+	t.Setenv("GAMES_IMPORT_DIR", store)
+	m := `{"games":[{"title":"One","platform":"snes","files":["one.sfc"]}]}`
+	t.Setenv("GAMES_UPLOAD_TOKEN", "")
+	if r := importRequest(t, application(loose), m, fixtureToken, "", "bytes"); r.Code != 403 {
+		t.Fatalf("disabled route accepted request: %d", r.Code)
+	}
+	t.Setenv("GAMES_UPLOAD_TOKEN", fixtureToken)
+	h := application(loose)
+	for _, tc := range []struct {
+		name, token, origin, manifest string
+		files                         []string
+		status                        int
+	}{
+		{"missing bearer", "", "", m, []string{"bytes"}, 401},
+		{"wrong bearer", "wrong", "", m, []string{"bytes"}, 401},
+		{"foreign origin", fixtureToken, "https://outside.invalid", m, []string{"bytes"}, 403},
+		{"missing file", fixtureToken, "", m, nil, 400},
+		{"extra file", fixtureToken, "", m, []string{"bytes", "unexpected"}, 400},
+		{"empty file", fixtureToken, "", m, []string{""}, 400},
+		{"platform mismatch", fixtureToken, "", strings.Replace(m, "snes", "psx", 1), []string{"bytes"}, 400},
+		{"invalid filename", fixtureToken, "", strings.Replace(m, "one.sfc", "../one.sfc", 1), []string{"bytes"}, 400},
+		{"unknown manifest key", fixtureToken, "", strings.Replace(m, `"games":`, `"unknown":true,"games":`, 1), []string{"bytes"}, 400},
+		{"too many files", fixtureToken, "", `{"games":[` + strings.Repeat(`{"title":"One","platform":"snes","files":["one.sfc"]},`, 32) + `{"title":"Two","platform":"snes","files":["two.sfc"]}]}`, nil, 413},
+		{"oversized manifest", fixtureToken, "", strings.Repeat(" ", (64<<10)+1-len(m)) + m, nil, 413},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := importRequest(t, h, tc.manifest, tc.token, tc.origin, tc.files...)
+			if r.Code != tc.status {
+				t.Fatalf("got %d %s; want %d", r.Code, r.Body, tc.status)
+			}
+			if entries, err := os.ReadDir(store); err != nil || len(entries) != 0 {
+				t.Fatalf("rejected batch left files: %v %v", entries, err)
+			}
+		})
+	}
+}
+
+func TestBulkImportAcceptsLargeBrowserManifest(t *testing.T) {
+	t.Setenv("GAMES_IMPORT_DIR", t.TempDir())
+	t.Setenv("GAMES_UPLOAD_TOKEN", fixtureToken)
+	input := struct {
+		Games []proposedGame `json:"games"`
+	}{}
+	var files []string
+	for i := range 32 {
+		stem := strings.Repeat(`"`, 249) + strconv.Itoa(i)
+		input.Games = append(input.Games, proposedGame{
+			Title: stem[:240], Platform: "gba", Files: []string{stem + ".gba"},
+		})
+		files = append(files, stem)
+	}
+	manifest, err := json.Marshal(input)
+	if err != nil || len(manifest) <= 32<<10 {
+		t.Fatalf("expected valid manifest over 32 KiB: %d bytes, %v", len(manifest), err)
+	}
+	r := importRequest(t, application(t.TempDir()), string(manifest), fixtureToken, "", files...)
+	var receipt importReceipt
+	if err := json.Unmarshal(r.Body.Bytes(), &receipt); r.Code != 201 || err != nil || len(receipt.Added) != len(files) || receipt.Skipped != 0 {
+		t.Fatalf("browser-valid large manifest rejected: %d %s", r.Code, r.Body)
+	}
+}
+
+func TestBulkImportSkipsContentAlreadyImported(t *testing.T) {
+	loose, store := t.TempDir(), t.TempDir()
+	t.Setenv("GAMES_IMPORT_DIR", store)
+	t.Setenv("GAMES_UPLOAD_TOKEN", fixtureToken)
+	const first = `{"games":[{"title":"First title","platform":"gba","files":["first.gba"]}]}`
+	const second = `{"games":[{"title":"Other title","platform":"gba","files":["other.gba"]},{"title":"New title","platform":"gba","files":["new.gba"]}]}`
+	if r := importRequest(t, application(loose), first, fixtureToken, "", "same bytes"); r.Code != 201 {
+		t.Fatalf("first import: %d %s", r.Code, r.Body)
+	}
+	r := importRequest(t, application(loose), second, fixtureToken, "", "same bytes", "different bytes")
+	var receipt struct {
+		Added   []game
+		Skipped int
+	}
+	if err := json.Unmarshal(r.Body.Bytes(), &receipt); r.Code != 201 || err != nil || receipt.Skipped != 1 || len(receipt.Added) != 1 || receipt.Added[0].Title != "New title" {
+		t.Fatalf("wrong receipt: %d %s", r.Code, r.Body)
+	}
+	r = importRequest(t, application(loose), first, fixtureToken, "", "same bytes")
+	if r.Code != 200 || r.Body.String() != "{\"added\":[],\"skipped\":1}\n" {
+		t.Fatalf("wrong retry: %d %s", r.Code, r.Body)
+	}
+}
+
+func TestBulkImportThroughPrivateHTTPSProxy(t *testing.T) {
+	t.Setenv("GAMES_IMPORT_DIR", t.TempDir())
+	t.Setenv("GAMES_UPLOAD_TOKEN", fixtureToken)
+	t.Setenv("GAMES_ALLOWED_HOST", "games.private.example")
+	h := application(t.TempDir())
+	manifest := `{"games":[{"title":"Proxy test","platform":"snes","files":["game.sfc"]}]}`
+	for _, invalid := range []string{"https://wrong.private.example", "http://games.private.example", "https://games.private.example:8443"} {
+		if r := importRequest(t, h, manifest, fixtureToken, invalid, "fixture bytes"); r.Code != 403 {
+			t.Fatalf("unexpected result for %s: %d %s", invalid, r.Code, r.Body)
+		}
+	}
+	if r := importRequest(t, h, manifest, fixtureToken, "https://games.private.example", "fixture bytes"); r.Code != 201 {
+		t.Fatalf("private HTTPS proxy with loopback Host: %d %s", r.Code, r.Body)
+	}
+	preserved := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		r.Host = "games.private.example:8443"
+		h.ServeHTTP(w, r)
+	})
+	if r := importRequest(t, preserved, manifest, fixtureToken, "https://games.private.example:8443", "fixture bytes"); r.Code != 200 {
+		t.Fatalf("private HTTPS proxy with preserved custom-port Host: %d %s", r.Code, r.Body)
+	}
+	t.Setenv("GAMES_ALLOWED_HOST", "")
+	direct := application(t.TempDir())
+	forwarded := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		r.Header.Set("Forwarded", "host=games.private.example;proto=https")
+		r.Header.Set("X-Forwarded-Host", "games.private.example")
+		r.Header.Set("X-Forwarded-Proto", "https")
+		direct.ServeHTTP(w, r)
+	})
+	if r := importRequest(t, forwarded, manifest, fixtureToken, "https://games.private.example", "fixture bytes"); r.Code != 403 {
+		t.Fatalf("forwarded headers cannot replace explicit configuration: %d %s", r.Code, r.Body)
+	}
+}
+
+func TestBulkImportRetryConfirmsDirectorySync(t *testing.T) {
+	failSync := true
+	store := &importStore{dir: t.TempDir(), token: fixtureToken, syncRoot: func(root *os.Root) error {
+		if failSync {
+			return errors.New("injected import directory sync failure")
+		}
+		return syncImportDir(root, ".")
+	}}
+	h := applicationWithImportStore(t.TempDir(), store)
+	const manifest = `{"games":[{"title":"Retry test","platform":"gba","files":["game.gba"]}]}`
+	post := func() *httptest.ResponseRecorder {
+		return importRequest(t, h, manifest, fixtureToken, "", "fixture bytes")
+	}
+	readGame := func() game {
+		t.Helper()
+		r := request(h, "GET", "/api/v1/library", "localhost:8080")
+		var library struct{ Games []game }
+		if err := json.Unmarshal(r.Body.Bytes(), &library); r.Code != 200 || err != nil || len(library.Games) != 1 || library.Games[0].Title != "Retry test" {
+			t.Fatalf("expected exactly one renamed record: %d %s", r.Code, r.Body)
+		}
+		return library.Games[0]
+	}
+	if r := post(); r.Code != 503 || r.Body.String() != "{\"error\":\"upload_not_confirmed\"}\n" {
+		t.Fatalf("initial sync failure: %d %s", r.Code, r.Body)
+	}
+	original := readGame()
+	if r := post(); r.Code != 503 || r.Body.String() != "{\"error\":\"upload_not_confirmed\"}\n" {
+		t.Fatalf("ongoing sync failure on duplicate retry: %d %s", r.Code, r.Body)
+	}
+	failSync = false
+	if r := post(); r.Code != 200 || r.Body.String() != "{\"added\":[],\"skipped\":1}\n" {
+		t.Fatalf("duplicate retry after sync recovery: %d %s", r.Code, r.Body)
+	}
+	if readGame() != original {
+		t.Fatal("retry changed the renamed record")
+	}
+}
