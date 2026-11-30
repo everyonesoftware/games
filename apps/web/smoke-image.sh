@@ -60,10 +60,10 @@ expect() {
 start() {
   container=$(docker container run --detach --pull never --cidfile "$temp/cid" --network "$network" \
     --publish '127.0.0.1::8080' --read-only --cap-drop ALL --security-opt no-new-privileges:true \
-    --env GAMES_IMPORT_DIR=/imports --env GAMES_AUTH_DIR=/accounts \
+    --env GAMES_UPLOAD_DIR=/uploads --env GAMES_AUTH_DIR=/accounts \
     --mount "type=bind,source=$temp/library,target=/library,readonly" \
     --mount "type=volume,source=$accounts,target=/accounts" \
-    --mount "type=volume,source=$volume,target=/imports" -- "$image")
+    --mount "type=volume,source=$volume,target=/uploads" -- "$image")
   address=$(docker container port "$container" 8080/tcp)
   [[ $address =~ ^127\.0\.0\.1:[0-9]+$ ]] || { printf 'Unexpected port mapping: %s\n' "$address" >&2; exit 1; }
   base=http://$address

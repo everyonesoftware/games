@@ -2,10 +2,10 @@
 services:
   games:
     environment:
-      GAMES_IMPORT_DIR: /imports
+      GAMES_UPLOAD_DIR: /uploads
     volumes:
       - type: bind
         source: ${GAMES_UPLOAD_DIR:?Set the dedicated upload directory}
-        target: /imports
+        target: /uploads
         bind:
           create_host_path: false

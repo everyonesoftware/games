@@ -53,12 +53,14 @@ Create a dedicated, initially empty directory on a persistent filesystem. Keep i
 
 ```sh
 mkdir -p library
-sudo install -d -m 0700 -o 65532 -g 65532 /srv/games/imports
-export GAMES_UPLOAD_DIR=/srv/games/imports
+sudo install -d -m 0700 -o 65532 -g 65532 /srv/games/uploads
+export GAMES_UPLOAD_DIR=/srv/games/uploads
 docker compose --env-file .env.example -f docker-compose.yml -f apps/web/compose.uploads.yml up -d --build
 ```
 
-With an already-published supporting image, use the same overlay and `up -d --no-build --pull never` with `GAMES_IMAGE` set. The original library mount stays read-only. For the standalone binary, set `GAMES_IMPORT_DIR` to the dedicated writable directory. Keep the import directory mounted so imported titles stay in the catalog. The old `GAMES_UPLOAD_TOKEN` is no longer used.
+With an already-published image that supports `GAMES_UPLOAD_DIR`, use the same overlay and `up -d --no-build --pull never` with `GAMES_IMAGE` set. The overlay uses the host directory as the bind source and sets `GAMES_UPLOAD_DIR=/uploads` inside the container. In a custom stack, set `GAMES_UPLOAD_DIR=/uploads` on the Games service and mount your persistent writable volume at `/uploads`. For the standalone binary, set `GAMES_UPLOAD_DIR` directly to the writable directory.
+
+Existing deployments can keep `GAMES_IMPORT_DIR` and `/imports`. Games uses `GAMES_IMPORT_DIR` only when `GAMES_UPLOAD_DIR` is unset or blank. When changing settings or mount paths, keep the same host directory or named volume so uploaded games stay in the catalog. The original library mount stays read-only. The old `GAMES_UPLOAD_TOKEN` is no longer used.
 
 The browser reviews up to 32 files, 1 GiB per file and 2 GiB per batch. It recognizes `.sfc`, `.smc`, `.gba`, standalone `.chd` and `.pbp`. Generic `.bin` and `.rom` files need a platform assignment; `.bin` files paired with `.cue` sheets, `.cue` imports and archives are not supported. A PlayStation CHD set named `Title (Disc 1).chd`, `Title (Disc 2).chd`, and so on is registered as one game. The server does not verify emulator compatibility or inspect ROM formats. It skips identical content already uploaded for that platform, including retries; the original loose-file catalog is not hashed and is not included in that duplicate check. Give any private reverse proxy enough upload size and time for your batch. If the server is stopped mid-transfer, its incomplete hidden staging directory is not cataloged; the operator can remove leftover `.stage-*` directories while the server is stopped.
 

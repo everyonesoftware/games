@@ -27,6 +27,7 @@ func emptyAuthFixture(t *testing.T) string {
 	t.Helper()
 	dir := t.TempDir()
 	t.Setenv("GAMES_AUTH_DIR", dir)
+	t.Setenv("GAMES_UPLOAD_DIR", "")
 	t.Setenv("GAMES_IMPORT_DIR", "")
 	t.Setenv("GAMES_ALLOWED_HOST", "")
 	t.Setenv("GAMES_ALLOW_REMOTE_SETUP", "")

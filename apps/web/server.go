@@ -123,8 +123,12 @@ func apiFailure(w http.ResponseWriter, status int, code string) {
 }
 
 func application(dir string) http.Handler {
+	uploadDir := strings.TrimSpace(os.Getenv("GAMES_UPLOAD_DIR"))
+	if uploadDir == "" {
+		uploadDir = strings.TrimSpace(os.Getenv("GAMES_IMPORT_DIR"))
+	}
 	return applicationWithImportStore(dir, &importStore{
-		dir:      strings.TrimSpace(os.Getenv("GAMES_IMPORT_DIR")),
+		dir:      uploadDir,
 		syncRoot: func(root *os.Root) error { return syncImportDir(root, ".") },
 	})
 }

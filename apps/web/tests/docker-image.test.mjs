@@ -134,7 +134,8 @@ case "$1 $2" in
   'container port') printf '127.0.0.1:%s\\n' "$TEST_PORT" ;;
   'container run')
     [[ $(<"$state") == loaded && "\${!#}" == "$EXPECTED_IMAGE" ]]
-    [[ "$*" == *'target=/library,readonly'* && "$*" == *'type=volume,source=imports-id,target=/imports'* && "$*" == *'type=volume,source=accounts-id,target=/accounts'* ]]
+    [[ "$*" == *'--env GAMES_UPLOAD_DIR=/uploads'* ]]
+    [[ "$*" == *'target=/library,readonly'* && "$*" == *'type=volume,source=imports-id,target=/uploads'* && "$*" == *'type=volume,source=accounts-id,target=/accounts'* ]]
     printf 'container-id\\n' ;;
   *) printf 'Unexpected Docker command: %s\\n' "$*" >&2; exit 1 ;;
 esac

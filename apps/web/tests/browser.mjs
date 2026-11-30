@@ -34,7 +34,7 @@ try {
   await new Promise((done, reject) => listener.close((error) => error ? reject(error) : done()));
   const base = `http://127.0.0.1:${port}`;
   server = spawn(resolve(executable), ['-listen', `127.0.0.1:${port}`, '-library', library], {
-    stdio: 'inherit', env: { ...process.env, GAMES_IMPORT_DIR: imports, GAMES_AUTH_DIR: accounts, GAMES_ALLOWED_HOST: '' },
+    stdio: 'inherit', env: { ...process.env, GAMES_UPLOAD_DIR: imports, GAMES_AUTH_DIR: accounts, GAMES_ALLOWED_HOST: '' },
   });
   let spawnError;
   server.on('error', (error) => { spawnError = error; });

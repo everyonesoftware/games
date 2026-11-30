@@ -49,6 +49,49 @@ func importRequest(t *testing.T, app http.Handler, manifest, token, origin strin
 	return w
 }
 
+func TestUploadDirectoryConfiguration(t *testing.T) {
+	for _, tc := range []struct {
+		name, upload, legacy, want string
+	}{
+		{"new setting", "set", "", "upload"},
+		{"legacy setting", "", "set", "legacy"},
+		{"new setting wins", "set", "set", "upload"},
+		{"blank falls back", "  ", "set", "legacy"},
+		{"disabled by default", "", "", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			authFixture(t)
+			loose, upload, legacy := t.TempDir(), t.TempDir(), t.TempDir()
+			if tc.upload == "set" {
+				tc.upload = " " + upload + " "
+			}
+			if tc.legacy == "set" {
+				tc.legacy = legacy
+			}
+			t.Setenv("GAMES_UPLOAD_DIR", tc.upload)
+			t.Setenv("GAMES_IMPORT_DIR", tc.legacy)
+			h := asFixtureAdmin(t, application(loose))
+			r := request(h, "GET", "/api/v1/imports", "localhost:8080")
+			var capability struct{ Enabled bool }
+			if err := json.Unmarshal(r.Body.Bytes(), &capability); r.Code != 200 || err != nil || capability.Enabled != (tc.want != "") {
+				t.Fatalf("unexpected upload capability: %d %s", r.Code, r.Body)
+			}
+			manifest := `{"games":[{"title":"Upload Directory Test","platform":"snes","files":["one.sfc"]}]}`
+			status := http.StatusCreated
+			if tc.want == "" {
+				status = http.StatusServiceUnavailable
+			}
+			assertAPI(t, importRequest(t, h, manifest, "", "", "test bytes"), status, "")
+			for name, dir := range map[string]string{"upload": upload, "legacy": legacy} {
+				entries, err := os.ReadDir(dir)
+				if err != nil || (len(entries) != 0) != (name == tc.want) {
+					t.Fatalf("unexpected contents of %s store: %v %v", name, entries, err)
+				}
+			}
+		})
+	}
+}
+
 func TestBulkImportSurvivesNewApplication(t *testing.T) {
 	authFixture(t)
 	loose, store := t.TempDir(), t.TempDir()
