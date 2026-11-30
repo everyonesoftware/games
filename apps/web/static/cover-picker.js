@@ -1,12 +1,12 @@
 const automatic = 'automatic';
-const preferencesPath = '/api/v1/cover-preferences';
+
 const maxCustomImages = 8;
 const suggestedRegions = new Map([
   ['suggestion:usa', 'North America'], ['suggestion:world', 'World'],
   ['suggestion:europe', 'Europe'], ['suggestion:japan', 'Japan'],
 ]);
-const coverPath = id => `/api/v1/covers/${encodeURIComponent(id)}`;
-const preferencePath = id => `${preferencesPath}/${encodeURIComponent(id)}`;
+const imagePath = (kind, id) => `/api/v1/${kind === 'background' ? 'backgrounds' : 'covers'}/${encodeURIComponent(id)}`;
+const preferencePath = (kind, id) => `/api/v1/${kind}-preferences/${encodeURIComponent(id)}`;
 
 function customSource(value) {
   // Require an explicit HTTPS authority before the browser normalizes a link.
@@ -69,7 +69,7 @@ async function decodedImage(src, signal) {
   }
 }
 
-export async function loadCoverImage({context, request, id, selected = automatic, signal}) {
+export async function loadCoverImage({context, request, id, selected = automatic, signal, kind = 'cover'}) {
   try {
     if (selected.startsWith('url:')) {
       const src = selected.slice(4);
@@ -77,7 +77,7 @@ export async function loadCoverImage({context, request, id, selected = automatic
       return await decodedImage(src, AbortSignal.any([signal, AbortSignal.timeout(8000)]));
     }
     const option = selected === automatic ? '' : `?option=${encodeURIComponent(selected)}`;
-    const response = await request(context, coverPath(id) + option, {cancel: signal});
+    const response = await request(context, imagePath(kind, id) + option, {cancel: signal, timeout: 13000});
     if (!response.ok || response.headers.get('Content-Type') !== 'image/png') return;
     const blob = await response.blob();
     signal.throwIfAborted();
@@ -90,6 +90,14 @@ export async function loadCoverImage({context, request, id, selected = automatic
   } catch {
     // Artwork errors should not prevent use of the library or picker.
   }
+}
+
+export async function readArtworkPreference({request, readJSON, context, id, kind, signal}) {
+  const response = await request(context, preferencePath(kind, id), {cancel: signal});
+  const record = parsePreference(await readJSON(response, 1 << 17));
+  const observedRevision = coverReadRevision(response);
+  if (record.revision > observedRevision) throw new Error('Invalid artwork snapshot');
+  return record.revision === 0 ? {...record, observedRevision} : record;
 }
 
 const equalUrls = (a, b) => a.length === b.length && a.every((url, i) => url === b[i]);
@@ -138,7 +146,7 @@ export function setupCoverPicker({$, privateRequest, readJSON, workspaceSession,
     }
     const controller = new AbortController();
     const signal = AbortSignal.any([controller.signal, edit.controller.signal]);
-    const load = choice => loadCoverImage({context: edit.context, request: privateRequest, id: edit.game.id, selected: choice, signal});
+    const load = choice => loadCoverImage({context: edit.context, request: privateRequest, id: edit.game.id, selected: choice, signal, kind: edit.kind});
     void (async () => {
       let image = await load(selected);
       if (!image && fallback && selected !== automatic && !signal.aborted && live(edit)) image = await load(automatic);
@@ -155,7 +163,7 @@ export function setupCoverPicker({$, privateRequest, readJSON, workspaceSession,
       edit.renderedCurrent = selected;
     }
     $('cover-current-label').textContent = displayName(edit, selected);
-    $('cover-current-mode').textContent = selected === automatic ? 'Automatically selected' : 'Saved cover choice';
+    $('cover-current-mode').textContent = selected === automatic ? 'Automatically selected' : `Saved ${edit.kind} choice`;
   }
 
   function addTile(edit, id, decoded) {
@@ -241,16 +249,16 @@ export function setupCoverPicker({$, privateRequest, readJSON, workspaceSession,
       if (tile.remove) tile.remove.disabled = blocked;
     }
     saveButton.disabled = blocked || (!linksChanged && !choiceChanged);
-    saveButton.textContent = edit.busy && ready ? (edit.reconcile ? 'Checking…' : 'Saving…') : linksChanged ? 'Save changes' : 'Save cover';
+    saveButton.textContent = edit.busy && ready ? (edit.reconcile ? 'Checking…' : 'Saving…') : linksChanged ? 'Save changes' : `Save ${edit.kind}`;
     $('cover-check-again').hidden = edit.busy || (ready && !edit.reconcile);
-    $('cover-draft-label').textContent = !ready ? (edit.busy ? 'Loading saved cover…' : '') :
-      choiceChanged ? `Selected: ${displayName(edit, edit.draft.selected)}` : linksChanged ? 'Cover options changed' : 'No unsaved changes';
+    $('cover-draft-label').textContent = !ready ? (edit.busy ? `Loading saved ${edit.kind}…` : '') :
+      choiceChanged ? `Selected: ${displayName(edit, edit.draft.selected)}` : linksChanged ? `${edit.label} options changed` : 'No unsaved changes';
   }
 
   function apply(edit, record) {
     edit.saved = record;
     edit.draft = {selected: record.selected, urls: [...record.urls]};
-    publish(edit.context, edit.game.id, record);
+    publish(edit.context, edit.game.id, record, edit.kind);
     renderCurrent(edit);
     renderChoices(edit);
   }
@@ -266,6 +274,17 @@ export function setupCoverPicker({$, privateRequest, readJSON, workspaceSession,
     $('cover-picker-game').textContent = '';
     $('cover-url-form').reset();
     if (restore && edit.launcher.isConnected) edit.launcher.focus({preventScroll: true});
+  }
+
+  // Discard the editor on navigation, but let an explicit write already sent
+  // to the server settle under its original account's request signal.
+  function leave() {
+    const edit = editing;
+    if (edit?.busy && edit.saved) edit.detached = true;
+    if (edit?.confirmedRecord && activeSession(edit.context)) {
+      publish(edit.context, edit.game.id, edit.confirmedRecord, edit.kind);
+    }
+    close(false);
   }
 
   // Close the native top layer without disposing the edit or aborting its
@@ -287,18 +306,15 @@ export function setupCoverPicker({$, privateRequest, readJSON, workspaceSession,
     if (dialog.contains(focus)) focus.focus({preventScroll: true});
   }
 
-  async function readExact(edit) {
-    const response = await privateRequest(edit.context, preferencePath(edit.game.id), {cancel: edit.controller.signal});
-    const record = parsePreference(await readJSON(response, 1 << 17));
-    const observedRevision = coverReadRevision(response);
-    if (record.revision > observedRevision) throw new Error('Invalid cover snapshot');
-    return record.revision === 0 ? {...record, observedRevision} : record;
+  async function readExact(edit, reconciling = false) {
+    return readArtworkPreference({request: privateRequest, readJSON, context: edit.context, id: edit.game.id,
+      kind: edit.kind, signal: reconciling ? undefined : edit.controller.signal});
   }
 
   async function loadOptions(edit) {
     const status = $('cover-options-status');
     try {
-      const response = await privateRequest(edit.context, `${coverPath(edit.game.id)}/options`, {cancel: edit.controller.signal, timeout: 13000});
+      const response = await privateRequest(edit.context, `${imagePath(edit.kind, edit.game.id)}/options`, {cancel: edit.controller.signal, timeout: 13000});
       const {options} = await readJSON(response, 16384);
       if (!Array.isArray(options) || options.length > suggestedRegions.size) throw new Error('Invalid cover options');
       const found = new Map();
@@ -308,7 +324,7 @@ export function setupCoverPicker({$, privateRequest, readJSON, workspaceSession,
       }
       if (!live(edit)) return;
       edit.options = found;
-      status.textContent = found.size ? '' : 'No suggested covers found.';
+      status.textContent = found.size ? '' : `No suggested ${edit.kind}s found.`;
       if (edit.saved) {
         renderCurrent(edit);
         renderChoices(edit);
@@ -320,22 +336,30 @@ export function setupCoverPicker({$, privateRequest, readJSON, workspaceSession,
   }
 
   function confirmed(edit, record) {
+    if (edit.detached) {
+      publish(edit.context, edit.game.id, record, edit.kind);
+      return;
+    }
     if (edit.suspension) {
       edit.confirmedRecord = record;
       return;
     }
     const changed = edit.saved.selected !== record.selected;
-    publish(edit.context, edit.game.id, record);
+    publish(edit.context, edit.game.id, record, edit.kind);
     close();
-    notify(changed ? (record.selected === automatic ? 'Automatic cover restored.' : 'Cover saved.') : 'Cover options saved.');
+    notify(changed ? (record.selected === automatic ? `Automatic ${edit.kind} restored.` : `${edit.label} saved.`) : `${edit.label} options saved.`);
   }
 
   async function checkRecord(edit) {
     edit.busy = true;
     update(edit);
-    saveMessage(edit.reconcile ? 'Checking the saved cover…' : '');
+    saveMessage(edit.reconcile ? `Checking the saved ${edit.kind}…` : '');
     try {
-      const fresh = await readExact(edit);
+      const fresh = await readExact(edit, Boolean(edit.reconcile));
+      if (edit.detached) {
+        publish(edit.context, edit.game.id, fresh, edit.kind);
+        return;
+      }
       if (!live(edit)) return;
       if (!edit.reconcile) {
         apply(edit, fresh);
@@ -350,9 +374,9 @@ export function setupCoverPicker({$, privateRequest, readJSON, workspaceSession,
       }
       apply(edit, fresh);
       fieldMessage();
-      saveMessage('Cover preferences changed elsewhere. The latest choices are shown; make your changes again.', true);
+      saveMessage(`${edit.label} preferences changed elsewhere. The latest choices are shown; make your changes again.`, true);
     } catch {
-      if (live(edit)) saveMessage(edit.reconcile ? 'Could not confirm the save. Check again before retrying.' : 'Could not load saved cover preferences. Check again.', true);
+      if (live(edit)) saveMessage(edit.reconcile ? 'Could not confirm the save. Check again before retrying.' : `Could not load saved ${edit.kind} preferences. Check again.`, true);
     } finally {
       if (live(edit)) {
         edit.busy = false;
@@ -372,15 +396,22 @@ export function setupCoverPicker({$, privateRequest, readJSON, workspaceSession,
     update(edit);
     let conflict = false;
     try {
-      const response = await privateRequest(edit.context, preferencePath(edit.game.id), {
-        method: 'PUT', body: sent, cancel: edit.controller.signal,
+      const response = await privateRequest(edit.context, preferencePath(edit.kind, edit.game.id), {
+        method: 'PUT', body: sent,
       });
       if (response.status === 409) conflict = (await response.json()).error === 'cover_conflict';
       const fresh = parsePreference(await readJSON(response, 1 << 17));
-      if (!live(edit)) return;
+      if (!live(edit) && !(edit.detached && activeSession(edit.context))) return;
       if (fresh.revision <= sent.revision || !equalChoice(fresh, sent)) throw new Error('Unexpected cover preference');
       confirmed(edit, fresh);
     } catch {
+      if (edit.detached && activeSession(edit.context)) {
+        try {
+          const fresh = await readExact(edit, true);
+          publish(edit.context, edit.game.id, fresh, edit.kind);
+        } catch { /* A later explicit reload can re-read an unconfirmed write. */ }
+        return;
+      }
       if (!live(edit)) return;
       edit.reconcile = {sent, conflict};
       await checkRecord(edit);
@@ -399,7 +430,7 @@ export function setupCoverPicker({$, privateRequest, readJSON, workspaceSession,
     update(edit);
     saveMessage();
     fieldMessage(edit.saved.selected === removed && edit.draft.selected === automatic ?
-      'Image removed from options. Saving will restore the automatic cover.' : 'Image removed from options. Save changes to keep the removal.');
+      `Image removed from options. Saving will restore the automatic ${edit.kind}.` : 'Image removed from options. Save changes to keep the removal.');
     input.focus();
   }
 
@@ -431,7 +462,7 @@ export function setupCoverPicker({$, privateRequest, readJSON, workspaceSession,
     renderChoices(edit, {id, image});
     update(edit);
     saveMessage();
-    fieldMessage('Image added to cover options. Select it to use it as the cover.');
+    fieldMessage(`Image added to ${edit.kind} options. Select it to use it as the ${edit.kind}.`);
     edit.tiles.get(id).radio.focus();
   });
 
@@ -452,15 +483,23 @@ export function setupCoverPicker({$, privateRequest, readJSON, workspaceSession,
     if (editing && !editing.busy && workspaceSession() === editing.context) void checkRecord(editing);
   });
 
-  function open(game, platform, launcher) {
+  function open(game, platform, launcher, kind = 'cover') {
     const context = workspaceSession();
     if (!context || editing) return;
-    const edit = editing = {context, game, launcher, controller: new AbortController(), options: new Map(), tiles: new Map()};
+    const label = kind === 'cover' ? 'Cover' : 'Background';
+    const edit = editing = {context, game, launcher, kind, label, controller: new AbortController(), options: new Map(), tiles: new Map()};
+    dialog.classList.toggle('background-picker', kind === 'background');
+    $('cover-picker-title').textContent = kind === 'cover' ? 'Change cover art' : 'Change background';
+    $('cover-close').setAttribute('aria-label', `Close ${kind} picker`);
+    $('cover-current-title').textContent = `Current ${kind}`;
+    $('cover-options-label').textContent = `${label} options`;
+    $('cover-legend').textContent = `${label} options for this game`;
+    $('cover-url-help').textContent = `Paste a direct HTTPS image link. Images load in your browser. Adding one won’t replace your current ${kind}.`;
     $('cover-picker-game').textContent = `${game.title} · ${platform}`;
     $('cover-current-label').textContent = '';
     $('cover-current-mode').textContent = '';
     $('cover-option-count').textContent = '';
-    $('cover-options-status').textContent = 'Looking for suggested covers…';
+    $('cover-options-status').textContent = `Looking for suggested ${kind}s…`;
     fieldMessage();
     saveMessage();
     void checkRecord(edit);
@@ -470,5 +509,5 @@ export function setupCoverPicker({$, privateRequest, readJSON, workspaceSession,
     $('cover-picker-title').focus();
   }
 
-  return {open, close, suspend, resume};
+  return {open, close, leave, suspend, resume};
 }

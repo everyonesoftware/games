@@ -1,5 +1,6 @@
 import { setupUpload } from './upload.js';
 import { catalogCoverPreferences, loadCoverImage, preferenceOrder, setupCoverPicker } from './cover-picker.js';
+import { artworkID, gamePath, platformMark, routeGameID, setupGameDetail } from './game-detail.js';
 
 const $ = (id) => document.getElementById(id);
 const platforms = new Map([['nes', 'NES'], ['snes', 'SNES'], ['psx', 'PlayStation'], ['gba', 'Game Boy Advance']]);
@@ -8,6 +9,10 @@ const maxGames = 2000;
 let games = null;
 let coversEnabled = false;
 let coverPreferencesEnabled = false;
+let backgroundsEnabled = false;
+let backgroundPreferencesEnabled = false;
+let libraryFailed = false;
+let lastDetailID;
 let coverPreferences = new Map();
 let coverSnapshotRevision = 0;
 let cancelCoverRender;
@@ -45,15 +50,19 @@ const loginNotice = banner('login-notice', () => !retrySignOut.hidden ? retrySig
 const libraryNotice = banner('library-notice', () => $('refresh').disabled ? $('library-title') : $('refresh'));
 const versionNotice = banner('update-status', () => $('check').disabled ? $('settings-title') : $('check'));
 const accountNotice = banner('account-notice', () => $('accounts-title'));
+const detailNotice = banner('detail-notice', () => $('detail-actions').hidden ? $('game-detail-title') : $('detail-menu-button'));
 const coverPicker = setupCoverPicker({$, privateRequest, readJSON, workspaceSession, activeSession,
-  publish: (context, id, record) => {
+  publish: (context, id, record, kind) => {
     if (!activeSession(context)) return;
+    if (kind === 'background') return gameDetail.publish(context, id, record, kind);
     const previous = coverPreferences.get(id);
     if ((previous ? preferenceOrder(previous) : coverSnapshotRevision) > preferenceOrder(record)) return;
     coverPreferences.set(id, record);
     if ((previous?.selected ?? 'automatic') !== record.selected) refreshCoverThumbnail?.(id);
-  }, notify: libraryNotice,
+    gameDetail.publish(context, id, record, kind);
+  }, notify: detailNotice,
 });
+const gameDetail = setupGameDetail({$, platforms, activeSession, workspaceSession, privateRequest, readJSON, coverPicker, notice: detailNotice});
 
 function request(path, {method = 'GET', body, context, sessionId = context?.id, cancel, timeout = 8000} = {}) {
   const signal = AbortSignal.any([AbortSignal.timeout(timeout), context?.controller.signal, cancel].filter(Boolean));
@@ -229,28 +238,30 @@ function renderGames() {
     const icon = document.createElement('span');
     icon.className = `game-icon ${game.platform}`;
     icon.setAttribute('aria-hidden', 'true');
-    icon.textContent = {nes: '8', snes: '16', psx: 'CD', gba: '32'}[game.platform];
-    const validCoverId = /^(?:upload-)?[a-f0-9]{64}$/.test(game.id);
-    if (observeCover && validCoverId) observeCover(icon, game.id);
+    icon.textContent = platformMark(game.platform);
+    if (observeCover && artworkID(game.id)) observeCover(icon, game.id);
     const title = document.createElement('strong');
     title.textContent = game.title;
     const badge = document.createElement('span');
     badge.className = 'badge';
     badge.textContent = platforms.get(game.platform);
-    row.append(icon, title, badge);
-    if (coverPreferencesEnabled && validCoverId) {
-      row.classList.add('game-with-cover-picker');
-      const button = document.createElement('button');
-      button.type = 'button';
-      button.className = 'change-cover';
-      button.textContent = 'Change cover art';
-      button.setAttribute('aria-label', `Change cover art for ${game.title}`);
-      button.addEventListener('click', () => coverPicker.open(game, badge.textContent, button));
-      row.append(button);
-    }
+    const link = document.createElement('a');
+    link.href = gamePath(game.id);
+    link.setAttribute('aria-label', game.title);
+    link.setAttribute('aria-description', badge.textContent);
+    link.append(icon, title, badge);
+    row.append(link);
     rows.append(row);
   }
   list.append(rows);
+}
+
+function renderGameDetail(focus = false) {
+  const id = routeGameID();
+  if (id === undefined || $('game-detail').hidden) return;
+  gameDetail.show({id, game: games?.find(game => game.id === id), context: session, loading: games === null && !libraryFailed,
+    failed: libraryFailed, focus, cover: coverPreferences.get(id)?.selected ?? 'automatic',
+    capabilities: {cover: coversEnabled, background: backgroundsEnabled, coverEdit: coverPreferencesEnabled, backgroundEdit: backgroundPreferencesEnabled}});
 }
 
 async function loadLibrary() {
@@ -263,6 +274,7 @@ async function loadLibrary() {
   $('library-status').hidden = false;
   $('library-status').textContent = 'Loading library…';
   games = null;
+  libraryFailed = false;
   renderGames();
   try {
     const response = await privateRequest(context, '/api/v1/library?include=nes');
@@ -282,6 +294,8 @@ async function loadLibrary() {
     if (generation !== libraryGeneration || !activeSession(context)) return;
     coversEnabled = response.headers.get('X-Games-Covers') === '1';
     coverPreferencesEnabled = supportsPreferences;
+    backgroundsEnabled = response.headers.get('X-Games-Backgrounds') === '1';
+    backgroundPreferencesEnabled = response.headers.get('X-Games-Background-Preferences') === '1';
     if (!supportsPreferences) {
       coverPreferences.clear();
       coverSnapshotRevision = 0;
@@ -298,11 +312,14 @@ async function loadLibrary() {
     }
     games = items;
     renderGames();
+    renderGameDetail(document.activeElement === $('detail-back'));
     $('search').disabled = $('platform').disabled = false;
   } catch {
     if (generation !== libraryGeneration) return;
     $('library-status').hidden = true;
     libraryNotice('Library unavailable. Check the server folder or connection, then refresh.', true);
+    libraryFailed = true;
+    renderGameDetail();
   } finally {
     if (generation === libraryGeneration) refresh.disabled = false;
   }
@@ -462,7 +479,10 @@ function clearSession(moveFocus = false) {
   previous?.controller.abort();
   libraryGeneration++;
   coverPicker.close(false);
+  gameDetail.clear();
   coversEnabled = coverPreferencesEnabled = false;
+  backgroundsEnabled = backgroundPreferencesEnabled = libraryFailed = false;
+  lastDetailID = undefined;
   coverPreferences.clear();
   coverSnapshotRevision = 0;
   games = null;
@@ -563,6 +583,7 @@ function revalidateWorkspace(context, restart = false) {
   const shell = $('private-shell');
   const focus = previous && !previous.done ? previous.focus : document.activeElement;
   coverPicker.suspend();
+  gameDetail.closeMenu();
   shell.hidden = true;
   const check = {focus, done: false};
   context.validation = check;
@@ -575,7 +596,7 @@ function revalidateWorkspace(context, restart = false) {
       verifySession(context, data);
       if (context.ready && !document.hidden && !check.suspended) {
         shell.hidden = false;
-        if (!$('library').hidden) coverPicker.resume(context);
+        if (!$('game-detail').hidden) coverPicker.resume(context);
         if (document.activeElement === document.body && shell.contains(focus)) focus.focus({preventScroll: true});
       }
       return true;
@@ -611,20 +632,35 @@ async function startSession(details, moveFocus) {
 
 function navigate(moveFocus = false) {
   if (!activeSession(session) || !session.ready) return;
-  const screens = ['library', 'add-games', 'settings'];
+  const navigation = ['library', 'add-games', 'settings'];
+  const screens = [...navigation, 'game-detail'];
   const hash = location.hash.slice(1);
-  const destination = screens.includes(hash) ? hash : 'library';
-  if (destination !== 'library') coverPicker.suspend();
-  for (const id of screens) {
-    $(id).hidden = id !== destination;
+  const detailID = routeGameID();
+  const destination = detailID !== undefined ? 'game-detail' : navigation.includes(hash) ? hash : 'library';
+  const leavingDetail = destination !== 'game-detail' && !$('game-detail').hidden;
+  const enteringDetail = destination === 'game-detail' && $('game-detail').hidden;
+  if (destination !== 'game-detail') {
+    coverPicker.leave();
+    gameDetail.clear();
+  }
+  for (const id of screens) $(id).hidden = id !== destination;
+  for (const id of navigation) {
     const link = document.querySelector(`a[href="#${id}"]`);
     if (id === destination) link.setAttribute('aria-current', 'page');
+    else if (id === 'library' && destination === 'game-detail') link.setAttribute('aria-current', 'location');
     else link.removeAttribute('aria-current');
   }
   if (destination === 'add-games') void upload.load(session);
   if (destination === 'settings' && session.account.admin) void manageAccounts();
-  if (moveFocus) $(`${destination}-title`).focus();
-  if (destination === 'library' && workspaceSession()) coverPicker.resume(session);
+  if (destination === 'game-detail') {
+    if ((enteringDetail || lastDetailID !== detailID) && moveFocus) window.scrollTo(0, 0);
+    lastDetailID = detailID;
+    renderGameDetail(moveFocus);
+    if (workspaceSession()) coverPicker.resume(session);
+  } else if (moveFocus) {
+    const previousGame = destination === 'library' && leavingDetail && [...$('games').querySelectorAll('a')].find(link => link.hash === gamePath(lastDetailID));
+    (previousGame || $(`${destination}-title`)).focus();
+  }
 }
 
 $('search').addEventListener('input', renderGames);
@@ -635,6 +671,7 @@ window.addEventListener('hashchange', () => navigate(true));
 const checkForeground = () => { if (!document.hidden && session) void revalidateWorkspace(session); };
 const suspendWorkspace = () => {
   coverPicker.suspend();
+  gameDetail.closeMenu();
   $('private-shell').hidden = true;
   if (session?.validation) session.validation.suspended = true;
 };

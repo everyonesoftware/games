@@ -27,9 +27,11 @@ For standalone Go server setup, see [the first administrator instructions](apps/
 
 Sign in with an account that has upload permission, open **Add games**, choose or drop files, review the batch, and select **Upload**. Imported games appear in the shared library. See [enable bulk upload](apps/web/README.md#enable-bulk-upload) for the storage setup and supported files.
 
-The web library automatically shows matching cover art for existing and newly uploaded games. The server sends platform and title lookups to Libretro's public artwork repositories on GitHub; it does not send game files or account details. Automatic covers are cached in server memory. If a game cannot be matched, the platform icon stays visible. Set `GAMES_DISABLE_COVERS=1` in the server environment to disable the cover-art feature.
+### Game pages and artwork
 
-Use **Change cover art** on a game to choose a suggestion, add or remove direct HTTPS image links, or return to **Automatic**. Your saved changes belong to your Games account. Custom links load directly in your browser, not through Games Server; use links to images you trust. Adding a link does not change the active cover, and removing the active link restores the automatic choice unless you select a replacement before saving.
+Select a game in the web library to see its cover, a faded gameplay background, and game details. Its library platform is shown even without [optional descriptions, platforms, and release dates](apps/web/README.md#game-metadata). The server looks up matching artwork by platform and title in Libretro's public artwork repositories on GitHub; it does not send game files or account details. If no image matches, the cover retains the platform icon and the background stays plain. Set `GAMES_DISABLE_COVERS=1` to disable the cover and background features.
+
+Open the **⋯** menu in **Game details** to change either image independently. Choose a suggestion, add or remove direct HTTPS image links, or restore **Automatic**. Saved choices belong to your Games account. Custom links load directly in your browser; use images you trust. Adding a link does not select it. Removing the selected link restores Automatic unless you choose another image before saving.
 
 ## Validate
 
@@ -40,6 +42,7 @@ go vet ./...
 go build -o /tmp/games-web .
 node tests/browser.mjs /tmp/games-web
 node tests/cover-picker.mjs /tmp/games-web
+node tests/game-detail.mjs /tmp/games-web
 ```
 
 The browser suite needs Playwright and Chromium. For an existing installation, set `PLAYWRIGHT_MODULE` to its `index.mjs` and `CHROME_BIN` to the Chromium executable. See the [Windows](apps/windows/README.md) and [Android](apps/android/README.md) guides for native checks.

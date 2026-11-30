@@ -171,6 +171,12 @@ func applicationWithStores(dir string, imports *importStore, covers *coverStore)
 		accounts.logout(w, r, configuredHost)
 	})
 	accounts.adminRoutes(mux)
+	metadata := newGameMetadataStore(strings.TrimSpace(os.Getenv("GAMES_METADATA_FILE")), func() ([]game, error) {
+		return imports.readCatalog(dir, true)
+	})
+	mux.HandleFunc("GET /api/v1/game-details/{id}", func(w http.ResponseWriter, r *http.Request) {
+		metadata.serve(w, r, accounts)
+	})
 	mux.HandleFunc("GET /api/v1/imports", imports.capabilities)
 	mux.HandleFunc("POST /api/v1/imports", func(w http.ResponseWriter, r *http.Request) {
 		if !r.Context().Value(currentSessionKey{}).(sessionView).CanUpload {
@@ -184,6 +190,10 @@ func applicationWithStores(dir string, imports *importStore, covers *coverStore)
 	mux.HandleFunc("GET /api/v1/library", func(w http.ResponseWriter, r *http.Request) {
 		// Older clients reject the entire catalog on an unknown platform.
 		includeNES := r.URL.Query().Get("include") == "nes"
+		var metadataScan uint64
+		if includeNES {
+			metadataScan = metadata.sequence.Add(1)
+		}
 		var coverScan uint64
 		if covers != nil && includeNES {
 			coverScan = covers.beginCatalogScan()
@@ -202,18 +212,31 @@ func applicationWithStores(dir string, imports *importStore, covers *coverStore)
 			covers.publishCatalog(coverScan, games)
 			w.Header().Set("X-Games-Covers", "1")
 			w.Header().Set("X-Games-Cover-Preferences", "1")
+			w.Header().Set("X-Games-Backgrounds", "1")
+			w.Header().Set("X-Games-Background-Preferences", "1")
 		}
 		w.Header().Set("Content-Type", "application/json")
+		if includeNES {
+			metadata.publishCatalog(metadataScan, games)
+		}
 		_, _ = w.Write(body)
 	})
 	if covers != nil {
 		preferences := &coverPreferenceStore{accounts: accounts, covers: covers}
 		preferences.routes(mux)
+		backgroundPreferences := &coverPreferenceStore{accounts: accounts, covers: covers, kind: backgroundArt}
+		backgroundPreferences.routes(mux)
 		mux.HandleFunc("GET /api/v1/covers/{id}", func(w http.ResponseWriter, r *http.Request) {
-			covers.serve(w, r, accounts)
+			covers.serve(w, r, accounts, boxArt)
+		})
+		mux.HandleFunc("GET /api/v1/backgrounds/{id}", func(w http.ResponseWriter, r *http.Request) {
+			covers.serve(w, r, accounts, backgroundArt)
 		})
 		mux.HandleFunc("GET /api/v1/covers/{id}/options", func(w http.ResponseWriter, r *http.Request) {
 			covers.serveOptions(w, r, accounts)
+		})
+		mux.HandleFunc("GET /api/v1/backgrounds/{id}/options", func(w http.ResponseWriter, r *http.Request) {
+			covers.serveArtworkOptions(w, r, accounts, backgroundArt)
 		})
 	}
 	mux.HandleFunc("GET /api/v1/version", func(w http.ResponseWriter, _ *http.Request) {
@@ -227,6 +250,7 @@ func applicationWithStores(dir string, imports *importStore, covers *coverStore)
 		"/app.js":          {"app.js", "text/javascript; charset=utf-8"},
 		"/upload.js":       {"upload.js", "text/javascript; charset=utf-8"},
 		"/cover-picker.js": {"cover-picker.js", "text/javascript; charset=utf-8"},
+		"/game-detail.js":  {"game-detail.js", "text/javascript; charset=utf-8"},
 		"/styles.css":      {"styles.css", "text/css; charset=utf-8"},
 		"/favicon.svg":     {"favicon.svg", "image/svg+xml"},
 	} {

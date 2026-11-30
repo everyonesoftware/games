@@ -1,0 +1,180 @@
+import assert from 'node:assert/strict';
+import {spawn} from 'node:child_process';
+import {createHash, randomBytes} from 'node:crypto';
+import {once} from 'node:events';
+import {mkdir, mkdtemp, rm, writeFile} from 'node:fs/promises';
+import {createServer} from 'node:net';
+import {tmpdir} from 'node:os';
+import {join, resolve} from 'node:path';
+import {setTimeout as sleep} from 'node:timers/promises';
+import {pathToFileURL} from 'node:url';
+
+if (!process.argv[2]) throw Error('Usage: node tests/game-detail.mjs /path/to/built/games');
+const executable = resolve(process.argv[2]);
+const {chromium} = await import(process.env.PLAYWRIGHT_MODULE ? pathToFileURL(resolve(process.env.PLAYWRIGHT_MODULE)).href : 'playwright');
+const root = await mkdtemp(join(tmpdir(), 'games-detail-'));
+const library = join(root, 'library');
+const accounts = join(root, 'accounts');
+const metadata = join(root, 'metadata.json');
+const title = 'Moon Harbor';
+const id = createHash('sha256').update(`${title}.sfc`).digest('hex');
+const route = `/#game/${id}`;
+const details = `/api/v1/game-details/${id}`;
+const backgroundPrefs = `/api/v1/background-preferences/${id}`;
+const coverPrefs = `/api/v1/cover-preferences/${id}`;
+const username = 'detail-admin';
+const password = randomBytes(24).toString('hex');
+const custom = 'https://art.example.test/harbor.svg';
+let processHandle, browser;
+try {
+  await mkdir(library);
+  await mkdir(accounts, {mode:0o700});
+  await writeFile(join(library, `${title}.sfc`), 'test fixture');
+  await writeFile(join(library, 'Pocket Trail.gba'), 'test fixture');
+  await writeFile(join(library, 'Dense Notes.sfc'), 'test fixture');
+  const fullLabel='<'.repeat(128), fullDeveloper='A'.repeat(256);
+  await writeFile(metadata, JSON.stringify([
+    {title, platform:'snes', description:'Follow the channel markers.\n\nExplore the coast at low tide.', platforms:['SNES','Game Boy Advance'], releases:[{label:'SNES · Japan', date:'1995-09-22'}], developer:'Lowtide Studio'},
+    {title:'Dense Notes', platform:'snes', description:'<'.repeat(8192), developer:fullDeveloper, platforms:Array(32).fill(fullLabel), releases:Array(32).fill({label:fullLabel,date:'1995-09-22'})},
+  ]));
+  const listener = createServer().listen(0, '127.0.0.1');
+  await once(listener, 'listening');
+  const address = `127.0.0.1:${listener.address().port}`;
+  await new Promise((done, fail) => listener.close(error => error ? fail(error) : done()));
+  const base = `http://${address}`;
+  const start = async () => {
+    processHandle = spawn(executable, ['-listen', address, '-library', library], {stdio:'inherit', env:{...process.env,
+      GAMES_AUTH_DIR:accounts, GAMES_METADATA_FILE:metadata, GAMES_DISABLE_COVERS:'0', GAMES_ALLOWED_HOST:'', GAMES_UPLOAD_DIR:'', GAMES_IMPORT_DIR:''}});
+    for (let n=0; n<50; n++) {
+      assert.equal(processHandle.exitCode, null);
+      if (await fetch(base+'/healthz', {signal:AbortSignal.timeout(500)}).then(r=>r.ok,()=>false)) return;
+      await sleep(100);
+    }
+    assert.fail('Games Server did not start');
+  };
+  const stop = async () => {const exit=once(processHandle, 'exit');processHandle.kill();await exit;};
+  await start();
+  assert.equal((await fetch(base+details)).status,401);
+  assert.equal((await fetch(base+backgroundPrefs)).status,401);
+  assert.equal((await fetch(base+'/api/v1/auth/setup', {method:'POST',headers:{'Content-Type':'application/json','X-Games-Request':'1'},body:JSON.stringify({username,password})})).status,201);
+  browser = await chromium.launch({...(process.env.CHROME_BIN ? {executablePath:process.env.CHROME_BIN} : {}),chromiumSandbox:true});
+  const page = await browser.newPage({viewport:{width:1280,height:850}});
+  page.setDefaultTimeout(6500);
+  const errors=[];
+  page.on('pageerror',error=>errors.push(error.message));
+  const png = await page.evaluate(() => {
+    const canvas=document.createElement('canvas');canvas.width=640;canvas.height=360;
+    const ctx=canvas.getContext('2d');ctx.fillStyle='#5577aa';ctx.fillRect(0,0,640,360);ctx.fillStyle='#44776c';ctx.fillRect(0,195,640,165);
+    return canvas.toDataURL().split(',')[1];
+  });
+  // Fixture only the third-party artwork; metadata and preference routes are real.
+  await page.route(/\/api\/v1\/(?:backgrounds|covers)\//, async request => {
+    assert.ok(request.request().headers()['x-games-session']);
+    if (request.request().url().endsWith('/options')) return request.fulfill({json:{options:[{id:'suggestion:japan',label:'Japan'}]}});
+    await request.fulfill({contentType:'image/png',body:Buffer.from(png,'base64')});
+  });
+  await page.route(custom, async request => {
+    assert.equal(request.request().resourceType(),'image');
+    assert.equal(request.request().headers().referer,undefined);
+    await request.fulfill({contentType:'image/svg+xml',body:'<svg xmlns="http://www.w3.org/2000/svg" width="640" height="360"><rect width="640" height="360" fill="#abc"/></svg>'});
+  });
+  const heading = name => page.getByRole('heading',{name,exact:true});
+  const entry = page.getByRole('link',{name:title,exact:true});
+  const detailsMenu = page.getByRole('button',{name:'Game artwork actions'});
+  const menu = page.getByRole('menu',{name:'Game artwork actions'});
+  const back = page.getByRole('link',{name:'Back to Library'});
+  const dialog = page.getByRole('dialog',{name:'Change background'});
+  const button = name => dialog.getByRole('button',{name,exact:true});
+  const radio = name => dialog.getByRole('radio',{name});
+  const backdrop = page.locator('#detail-background img');
+  const cover = page.locator('#detail-cover img');
+  const focus = el => el.evaluate(node=>node===document.activeElement);
+  const fit = () => page.evaluate(()=>document.documentElement.scrollWidth<=document.documentElement.clientWidth);
+  const login = async path => {
+    await page.goto(base+path);
+    await page.locator('#login-username').fill(username);
+    await page.locator('#login-password').fill(password);
+    await page.getByRole('button',{name:'Sign in',exact:true}).click();
+  };
+  const select = async name => {await radio(name).focus();await page.keyboard.press('Space');assert.ok(await radio(name).isChecked());};
+  const open = async () => {await detailsMenu.click();await menu.getByRole('menuitem',{name:'Change background',exact:true}).click();await dialog.waitFor();};
+  const pref = async path => {
+    const {sessionId}=await page.request.get(base+'/api/v1/auth/session').then(r=>r.json());
+    const response=await page.request.get(base+path,{headers:{'X-Games-Session':sessionId}});
+    assert.ok(response.ok());return response.json();
+  };
+  await login('/');
+  await entry.press('Enter');await heading(title).waitFor();assert.ok(await focus(heading(title)));
+  assert.ok(page.url().endsWith(route));
+  await page.getByText('Lowtide Studio',{exact:true}).waitFor();
+  assert.match(await page.locator('#detail-description').textContent(),/channel markers/);
+  assert.equal(await page.locator('#detail-platforms').textContent(),'SNES, Game Boy Advance');
+  assert.equal(await page.locator('#detail-releases time').getAttribute('datetime'),'1995-09-22');
+  await cover.waitFor();await backdrop.waitFor();
+  assert.equal(await backdrop.evaluate(img=>getComputedStyle(img.parentElement).opacity),'0.36');
+  assert.ok(await backdrop.evaluate(img=>img.decode().then(()=>img.naturalWidth>0)));
+  if (process.env.GAMES_DETAIL_SCREENSHOT) await page.screenshot({path:process.env.GAMES_DETAIL_SCREENSHOT,fullPage:true});
+  const coverSrc=await cover.getAttribute('src');
+  const autoSrc=await backdrop.getAttribute('src');
+  await open();await radio('Japan').waitFor();await select('Japan');
+  await button('Cancel').click();assert.ok(await focus(detailsMenu));
+  assert.equal((await pref(backgroundPrefs)).selected,'automatic');assert.equal(await backdrop.getAttribute('src'),autoSrc);
+  await open();await dialog.getByLabel('Custom image URL').fill(custom);await button('Add image').click();
+  await select(/^Custom image/);await button('Save changes').click();await dialog.waitFor({state:'hidden'});
+  await page.locator(`#detail-background img[src="${custom}"]`).waitFor();
+  assert.equal(await cover.getAttribute('src'),coverSrc);assert.equal((await pref(coverPrefs)).selected,'automatic');
+  assert.equal((await pref(backgroundPrefs)).selected,`url:${custom}`);
+  await page.getByRole('button',{name:'Dismiss artwork message'}).click();assert.ok(await focus(detailsMenu));
+  await back.click();await entry.waitFor();assert.ok(await focus(entry));
+  await page.getByRole('link',{name:'Pocket Trail',exact:true}).click();
+  await page.getByText('No description available.',{exact:true}).waitFor();
+  assert.equal(await page.locator('#detail-platforms').textContent(),'Game Boy Advance');
+  assert.notEqual(await backdrop.getAttribute('src'),custom);
+  await back.click();
+  await page.getByRole('link',{name:'Dense Notes',exact:true}).click();
+  await heading('Dense Notes').waitFor();
+  await page.getByText(fullDeveloper,{exact:true}).waitFor();
+  assert.equal(await page.locator('#detail-releases time').count(),32);
+  assert.equal(await page.locator('#detail-description').textContent(),'<'.repeat(8192));
+  await stop();await start();
+  await page.setViewportSize({width:360,height:700});
+  await login(route);await heading(title).waitFor();
+  await page.locator(`#detail-background img[src="${custom}"]`).waitFor();
+  await detailsMenu.press('ArrowUp');await menu.waitFor();await page.keyboard.press('Enter');await dialog.waitFor();
+  await radio(/^Custom image/).waitFor();assert.ok(await radio(/^Custom image/).isChecked());
+  assert.ok(await fit());assert.ok(await dialog.evaluate(el=>el.scrollWidth<=el.clientWidth));
+  await select('Automatic');await button('Save background').click();await dialog.waitFor({state:'hidden'});
+  assert.equal((await pref(backgroundPrefs)).selected,'automatic');
+  await backdrop.waitFor();assert.match(await backdrop.getAttribute('src'),/^blob:/);
+  // Browser Back can leave a modal while a confirmed real write is still in flight.
+  await detailsMenu.click();await menu.getByRole('menuitem',{name:'Change cover art'}).click();
+  const coverDialog=page.getByRole('dialog',{name:'Change cover art'});
+  await coverDialog.getByLabel('Custom image URL').fill(custom);
+  await coverDialog.getByRole('button',{name:'Add image'}).click();
+  await coverDialog.getByRole('radio',{name:/^Custom image/}).press('Space');
+  const committed=Promise.withResolvers(), release=Promise.withResolvers();
+  let pending;
+  await page.route(`**${coverPrefs}`, request => pending=(async()=>{
+    const response=await request.fetch();committed.resolve(response.status());
+    await release.promise;await request.fulfill({response});
+  })(),{times:1});
+  try {
+    // Give Back a library entry before opening the game's route again.
+    await page.evaluate(()=>history.replaceState(null,'','#library'));
+    await page.evaluate(hash=>history.pushState(null,'',hash),route.slice(1));
+    await coverDialog.getByRole('button',{name:'Save changes'}).click();
+    assert.equal(await Promise.race([committed.promise,sleep(3500).then(()=>assert.fail('No cover write reached the server'))]),200);
+    await page.goBack();await entry.waitFor();
+  } finally {release.resolve();await pending;}
+  const savedThumb=page.locator(`#games img[src="${custom}"]`);
+  await savedThumb.waitFor();
+  await entry.click();await page.locator(`#detail-cover img[src="${custom}"]`).waitFor();
+  await page.getByRole('button',{name:'Sign out'}).click();await heading('Sign in').waitFor();
+  assert.equal(await page.locator('#game-detail-title').textContent(),'');
+  assert.equal(await backdrop.count(),0);assert.deepEqual(errors,[]);
+  console.log('Chromium PASS: dedicated game route, real metadata, faded automatic background, independent account-backed artwork, restart, keyboard and phone layout.');
+} finally {
+  await browser?.close();
+  if (processHandle?.exitCode===null && processHandle.signalCode===null) {const exit=once(processHandle,'exit');processHandle.kill();await exit;}
+  await rm(root,{recursive:true,force:true});
+}

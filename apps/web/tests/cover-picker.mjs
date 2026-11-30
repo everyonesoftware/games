@@ -92,7 +92,13 @@ try {
     if (request.method() === 'PUT') writes++;
     if (request.method() === 'GET') exactReads++;
   });
-  const launcher = page.getByRole('button', { name:'Change cover art for Moon Harbor' });
+  const entryFor = name => page.getByRole('link', {name, exact:true});
+  const launcher = entryFor('Moon Harbor');
+  const panelMenu = page.getByRole('button', {name:'Game artwork actions'});
+  const goLibrary = async () => {
+    if (await page.locator('#game-detail').isVisible()) await page.getByRole('link', {name:'Back to Library'}).click();
+    await page.getByRole('heading', {name:'Library', exact:true}).waitFor();
+  };
   const currentThumb = page.locator('#games li').filter({ hasText:'Moon Harbor' }).locator('img');
   const picker = page.getByRole('dialog', { name:'Change cover art' });
   const action = name => picker.getByRole('button', {name, exact:true});
@@ -114,7 +120,21 @@ try {
     assert(response.ok(), `Preference read failed (${response.status()})`);
     return response.json();
   };
-  const open = async () => { await launcher.click(); await picker.waitFor(); await action('Add image').waitFor(); };
+  const openArtwork = async (title, name, kind) => {
+    const heading = page.getByRole('heading', {name:title, exact:true});
+    if (!await heading.isVisible()) {
+      await goLibrary();
+      await entryFor(title).click();
+      await heading.waitFor();
+    }
+    await panelMenu.click();
+    await page.getByRole('menuitem', {name, exact:true}).click();
+    const dialog = page.getByRole('dialog', {name, exact:true});
+    await dialog.waitFor();
+    if (kind === 'cover') await action('Add image').waitFor();
+    return dialog;
+  };
+  const open = (title = 'Moon Harbor') => openArtwork(title, 'Change cover art', 'cover');
   const choose = async name => {
     const radio = option(name);
     const value = await radio.getAttribute('value');
@@ -155,6 +175,17 @@ try {
   };
   await doLogin();
   await currentThumb.waitFor({ state:'visible' });
+  const entry = launcher;
+  assert.equal(await entry.count(), 1, 'a game title links to its dedicated detail page');
+  await entry.click();
+  await page.getByRole('heading', {name:'Moon Harbor', exact:true}).waitFor();
+  assert.ok(await panelMenu.isVisible());
+  await panelMenu.press('Enter');
+  assert.equal(await page.getByRole('menuitem', {name:'Change cover art'}).evaluate(item => item === document.activeElement), true);
+  await page.keyboard.press('Escape');
+  assert.equal(await panelMenu.evaluate(button => button === document.activeElement), true);
+  await page.goBack();
+  await launcher.waitFor();
   assert.equal((await readPreference()).selected, 'automatic');
   await open();
   await option(/Japanese box/i).waitFor({ state:'attached' });
@@ -193,7 +224,7 @@ try {
   const first = await readPreference();
   assert.equal(first.selected, 'suggestion:japan');
   // Saving another game advances the owner-wide counter without changing Moon Harbor's record.
-  await page.getByRole('button', {name:'Change cover art for Pocket Trail'}).click();
+  await open('Pocket Trail');
   await option(/Japanese box/i).waitFor({state:'attached'});
   await choose(/Japanese box/i);
   await action('Save cover').click();
@@ -254,6 +285,7 @@ try {
     releaseBatch.resolve();
     await pendingBatch;
   }
+  await goLibrary();
   await currentThumb.waitFor({state:'visible'});
   assert.equal(await currentThumb.getAttribute('src'), customURL);
   assert.ok(await currentThumb.evaluate(async img => { await img.decode(); return img.naturalWidth > 0; }));
@@ -305,6 +337,8 @@ try {
     releaseStaleCommit.resolve();
     await deferredCommit;
     await picker.waitFor({state:'hidden'});
+    await page.getByText('This game is not in your library.').waitFor();
+    await goLibrary();
     assert.equal(await launcher.count(), 0);
     await page.route('**/api/v1/cover-preferences', route => route.fulfill({status:503}), {times:1});
     await page.locator('#refresh').click();

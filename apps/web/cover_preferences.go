@@ -46,15 +46,27 @@ type coverPreferencesData struct {
 }
 
 func coverPreferencesFilename(owner string) string {
+	return artworkPreferencesFilename(owner, boxArt)
+}
+
+func (kind artworkKind) preferencesResource() string {
+	if kind == backgroundArt {
+		return "background-preferences"
+	}
+	return "cover-preferences"
+}
+
+func artworkPreferencesFilename(owner string, kind artworkKind) string {
 	// Use the immutable canonical username from the resolved account, never
 	// a request-supplied owner or a raw username as a path component.
 	hash := sha256.Sum256([]byte(owner))
-	return "cover-preferences-" + hex.EncodeToString(hash[:]) + ".json"
+	return kind.preferencesResource() + "-" + hex.EncodeToString(hash[:]) + ".json"
 }
 
 type coverPreferenceStore struct {
 	accounts *accountStore
 	covers   *coverStore
+	kind     artworkKind
 	mu       sync.Mutex
 	// A publication may already be visible after a failed directory sync.
 	// Confirm it before exposing that owner's revision, without blocking other owners' reads.
@@ -62,9 +74,12 @@ type coverPreferenceStore struct {
 }
 
 func (s *coverPreferenceStore) routes(mux *http.ServeMux) {
-	mux.HandleFunc("GET /api/v1/cover-preferences", s.serve)
-	mux.HandleFunc("GET /api/v1/cover-preferences/{id}", s.serve)
-	mux.HandleFunc("PUT /api/v1/cover-preferences/{id}", s.serve)
+	path := "/api/v1/" + s.kind.preferencesResource()
+	if s.kind == boxArt {
+		mux.HandleFunc("GET "+path, s.serve)
+	}
+	mux.HandleFunc("GET "+path+"/{id}", s.serve)
+	mux.HandleFunc("PUT "+path+"/{id}", s.serve)
 }
 
 func (s *coverPreferenceStore) serve(w http.ResponseWriter, r *http.Request) {
@@ -127,7 +142,7 @@ func (s *coverPreferenceStore) access(header http.Header, r *http.Request, id st
 	}
 	defer root.Close()
 	owner := session.Username
-	filename := coverPreferencesFilename(owner)
+	filename := artworkPreferencesFilename(owner, s.kind)
 	state, exists, err := readCoverPreferences(root, filename, owner)
 	if err != nil {
 		return coverPreferenceError(http.StatusServiceUnavailable, "cover_unavailable")

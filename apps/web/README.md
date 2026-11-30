@@ -64,6 +64,27 @@ Existing deployments can keep `GAMES_IMPORT_DIR` and `/imports`. Games uses `GAM
 
 The browser reviews up to 32 files, 1 GiB per file and 2 GiB per batch. It recognizes `.nes` (original Nintendo), `.sfc`, `.smc`, `.gba`, standalone `.chd` and `.pbp`, regardless of extension case. Generic `.bin` and `.rom` files need a platform assignment; `.bin` files paired with `.cue` sheets, `.cue` imports and archives are not supported. A PlayStation CHD set named `Title (Disc 1).chd`, `Title (Disc 2).chd`, and so on is registered as one game. The server does not verify emulator compatibility or inspect ROM formats. It skips identical content already uploaded for that platform, including retries; the original loose-file catalog is not hashed and is not included in that duplicate check. Give any private reverse proxy enough upload size and time for your batch. If the server is stopped mid-transfer, its incomplete hidden staging directory is not cataloged; the operator can remove leftover `.stage-*` directories while the server is stopped.
 
+## Game metadata
+
+Game pages show the library platform by default. To supply descriptions, additional platforms, release dates, or developer names, set `GAMES_METADATA_FILE` to a UTF-8 JSON file readable by Games Server. For Docker, mount the file read-only, for example at `/metadata.json`, and set `GAMES_METADATA_FILE=/metadata.json` inside the container. Restart Games after editing or replacing the file.
+
+Use an array of entries keyed by the exact `title` and `platform` values in the catalog (`nes`, `snes`, `psx`, or `gba`). Everything besides those two keys is optional. The file must be at most 1 MiB. This example uses fictional data:
+
+```json
+[
+  {
+    "title": "Moon Harbor",
+    "platform": "snes",
+    "description": "Follow the last light along the coast.",
+    "platforms": ["SNES", "Game Boy Advance"],
+    "releases": [{"label": "SNES · Japan", "date": "1995-09-22"}],
+    "developer": "Lowtide Studio"
+  }
+]
+```
+
+Absent entries show no description or release dates. An invalid or unreadable configured file leaves the library usable and reports that metadata is unavailable. Games does not look up descriptions or dates from an external service.
+
 ## Release staging and smoke checks
 
 On a local Docker host or CI runner, run from the repository root using Bash, Git, Docker, curl with `--retry-all-errors`, gzip, and GNU coreutils:

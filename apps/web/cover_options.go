@@ -73,6 +73,10 @@ func coverSuggestionBase(g game) string {
 }
 
 func (s *coverStore) serveOptions(w http.ResponseWriter, r *http.Request, accounts *accountStore) {
+	s.serveArtworkOptions(w, r, accounts, boxArt)
+}
+
+func (s *coverStore) serveArtworkOptions(w http.ResponseWriter, r *http.Request, accounts *accountStore, kind artworkKind) {
 	g, ok := s.coverRequestGame(w, r)
 	if !ok || !s.beginCoverRequest(w) {
 		return
@@ -85,7 +89,7 @@ func (s *coverStore) serveOptions(w http.ResponseWriter, r *http.Request, accoun
 	seen := make(map[[sha256.Size]byte]struct{}, len(coverRegions))
 	unavailable := false
 	for _, region := range coverRegions {
-		result := s.get(ctx, g, region.ID)
+		result := s.getArtwork(ctx, coverKey{game: g, option: region.ID, kind: kind})
 		switch result.status {
 		case http.StatusOK:
 			digest := sha256.Sum256(result.png)

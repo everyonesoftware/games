@@ -26,7 +26,7 @@ var coverSystems = map[string]string{
 	"gba":  "Nintendo_-_Game_Boy_Advance",
 }
 
-// Follow Libretro's Named_Boxarts filename rules.
+// Follow Libretro's thumbnail filename rules for both artwork types.
 var coverFilename = strings.NewReplacer("&", "_", "*", "_", "/", "_", ":", "_", "`", "_", "<", "_", ">", "_", "?", "_", "\\", "_", "|", "_")
 var coverDisc = regexp.MustCompile(`(?i) \(Disc [1-9][0-9]*\)$`)
 
@@ -49,9 +49,17 @@ func coverNames(g game) []string {
 	return names
 }
 
+type artworkKind uint8
+
+const (
+	boxArt artworkKind = iota
+	backgroundArt
+)
+
 type coverKey struct {
 	game   game
-	option string // empty only for the automatic cover
+	option string // empty only for automatic artwork
+	kind   artworkKind
 }
 
 type coverResult struct {
@@ -107,7 +115,7 @@ func (s *coverStore) publishCatalog(generation uint64, games []game) {
 	s.mu.Unlock()
 }
 
-func (s *coverStore) serve(w http.ResponseWriter, r *http.Request, accounts *accountStore) {
+func (s *coverStore) serve(w http.ResponseWriter, r *http.Request, accounts *accountStore, kind artworkKind) {
 	g, ok := s.coverRequestGame(w, r)
 	if !ok {
 		return
@@ -123,7 +131,7 @@ func (s *coverStore) serve(w http.ResponseWriter, r *http.Request, accounts *acc
 	defer func() { <-s.requests }()
 	ctx, cancel := context.WithTimeout(r.Context(), 12*time.Second)
 	defer cancel()
-	result := s.get(ctx, g, option)
+	result := s.getArtwork(ctx, coverKey{game: g, option: option, kind: kind})
 	if !s.coverStillCurrent(w, r, accounts, g) {
 		return
 	}
@@ -140,7 +148,7 @@ func (s *coverStore) serve(w http.ResponseWriter, r *http.Request, accounts *acc
 	_, _ = w.Write(result.png)
 }
 
-// The routes also run behind authGate; covers require an explicit binding even
+// The routes also run behind authGate; artwork requires an explicit binding even
 // though the gate permits some legacy session-cookie-only reads.
 func (s *coverStore) coverRequestGame(w http.ResponseWriter, r *http.Request) (game, bool) {
 	if r.Header.Get(sessionHeader) == "" {
@@ -190,7 +198,10 @@ func (s *coverStore) coverStillCurrent(w http.ResponseWriter, r *http.Request, a
 }
 
 func (s *coverStore) get(ctx context.Context, g game, option string) coverResult {
-	key := coverKey{game: g, option: option}
+	return s.getArtwork(ctx, coverKey{game: g, option: option})
+}
+
+func (s *coverStore) getArtwork(ctx context.Context, key coverKey) coverResult {
 	for ctx.Err() == nil {
 		s.mu.Lock()
 		if entry := s.cache[key]; entry != nil {
@@ -256,7 +267,11 @@ func (s *coverStore) download(ctx context.Context, key coverKey) coverResult {
 	if !supported {
 		return result
 	}
-	base := "https://raw.githubusercontent.com/libretro-thumbnails/" + system + "/master/Named_Boxarts/"
+	directory := "Named_Boxarts"
+	if key.kind == backgroundArt {
+		directory = "Named_Snaps"
+	}
+	base := "https://raw.githubusercontent.com/libretro-thumbnails/" + system + "/master/" + directory + "/"
 	var names []string
 	if key.option == "" {
 		names = coverNames(g)
@@ -287,7 +302,7 @@ func (s *coverStore) download(ctx context.Context, key coverKey) coverResult {
 }
 
 func (s *coverStore) fetchPNG(ctx context.Context, base, filename string, allowAlias bool) ([]byte, int) {
-	// Filenames can only occupy a single escaped segment below Named_Boxarts.
+	// Filenames can only occupy a single escaped segment below the artwork directory.
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, base+url.PathEscape(filename), nil)
 	if err != nil {
 		return nil, 503

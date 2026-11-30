@@ -57,6 +57,28 @@
         <div class="status notice" hidden><p id="library-notice" role="status"></p><button type="button" aria-label="Dismiss library message">×</button></div>
         <ul id="games" class="games" aria-label="Games" hidden></ul>
       </section>
+      <section id="game-detail" aria-labelledby="game-detail-title" hidden>
+        <a id="detail-back" href="#library">← Back to Library</a>
+        <p id="detail-state" role="status" hidden></p>
+        <div id="detail-content" hidden>
+          <header class="detail-hero">
+            <div id="detail-background" aria-hidden="true"></div>
+            <div id="detail-cover" aria-hidden="true"></div>
+            <div><p class="eyebrow">GAME OVERVIEW</p><h1 id="game-detail-title" tabindex="-1"></h1><p id="detail-platform-tag" class="badge"></p></div>
+          </header>
+          <div class="status notice" hidden><p id="detail-notice" role="status"></p><button type="button" aria-label="Dismiss artwork message">×</button></div>
+          <div class="detail-body">
+            <section aria-labelledby="detail-about"><h2 id="detail-about">About this game</h2><p id="detail-description" class="muted"></p></section>
+            <aside class="panel detail-panel" aria-labelledby="detail-facts">
+              <header class="detail-facts-head"><h2 id="detail-facts">Game details</h2><div id="detail-actions" hidden>
+                <button id="detail-menu-button" type="button" aria-label="Game artwork actions" aria-haspopup="menu" aria-expanded="false" aria-controls="detail-menu"><svg aria-hidden="true" viewBox="0 0 24 24" fill="currentColor"><circle cx="5" cy="12" r="1.75"/><circle cx="12" cy="12" r="1.75"/><circle cx="19" cy="12" r="1.75"/></svg></button>
+                <div id="detail-menu" role="menu" aria-labelledby="detail-menu-button" hidden><button type="button" id="detail-edit-cover" role="menuitem" tabindex="-1">Change cover art</button><button type="button" id="detail-edit-background" role="menuitem" tabindex="-1">Change background</button></div>
+              </div></header>
+              <dl><dt>Platforms</dt><dd id="detail-platforms"></dd><dt>Release dates</dt><dd id="detail-releases"></dd><dt id="detail-developer-label" hidden>Developer</dt><dd id="detail-developer" hidden></dd></dl>
+            </aside>
+          </div>
+        </div>
+      </section>
       <section id="add-games" aria-labelledby="add-games-title" hidden>
         <p class="eyebrow">YOUR COLLECTION / BULK UPLOAD</p>
         <h1 id="add-games-title" tabindex="-1">Add games</h1>
@@ -133,11 +155,11 @@
             <p id="cover-current-mode"></p>
           </section>
           <section class="cover-options" aria-labelledby="cover-options-title">
-            <h3 id="cover-options-title">Cover options <span id="cover-option-count" aria-hidden="true"></span></h3>
+            <h3 id="cover-options-title"><span id="cover-options-label">Cover options</span> <span id="cover-option-count" aria-hidden="true"></span></h3>
             <p>Suggestions are matched by title and platform. You can also add your own image.</p>
             <p id="cover-options-status" role="status"></p>
             <fieldset id="cover-choices">
-              <legend class="cover-sr">Cover options for this game</legend>
+              <legend id="cover-legend" class="cover-sr">Cover options for this game</legend>
               <div id="cover-tiles" class="cover-tiles"></div>
             </fieldset>
             <form id="cover-url-form" class="cover-url-form" novalidate>
