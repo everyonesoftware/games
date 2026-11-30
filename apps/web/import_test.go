@@ -92,6 +92,45 @@ func TestUploadDirectoryConfiguration(t *testing.T) {
 	}
 }
 
+func TestNESImportAndCatalogCompatibility(t *testing.T) {
+	authFixture(t)
+	loose := t.TempDir()
+	t.Setenv("GAMES_IMPORT_DIR", t.TempDir())
+	for _, name := range []string{"Existing.NES", "Classic.sfc"} {
+		if err := os.WriteFile(filepath.Join(loose, name), []byte(name), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	h := asFixtureAdmin(t, application(loose))
+	const manifest = `{"games":[{"title":"Uploaded NES","platform":"nes","files":["upload.nes"]}]}`
+	if r := importRequest(t, h, manifest, "", "", "NES upload fixture"); r.Code != 201 {
+		t.Fatalf("NES upload failed: %d %s", r.Code, r.Body)
+	}
+	if r := importRequest(t, h, strings.Replace(manifest, `"nes"`, `"snes"`, 1), "", "", "wrong platform fixture"); r.Code != 400 {
+		t.Fatalf("NES extension accepted as SNES: %d %s", r.Code, r.Body)
+	}
+	fresh := asFixtureAdmin(t, application(loose))
+	for _, check := range []struct {
+		path string
+		want map[string]string
+	}{
+		{"/api/v1/library", map[string]string{"Classic": "snes"}},
+		{"/api/v1/library?include=nes", map[string]string{"Classic": "snes", "Existing": "nes", "Uploaded NES": "nes"}},
+	} {
+		r := request(fresh, "GET", check.path, "localhost:8080")
+		var library struct{ Games []game }
+		if err := json.Unmarshal(r.Body.Bytes(), &library); r.Code != 200 || err != nil || len(library.Games) != len(check.want) {
+			t.Fatalf("%s: wrong catalog: %d %s", check.path, r.Code, r.Body)
+		}
+		for _, item := range library.Games {
+			if check.want[item.Title] != item.Platform {
+				t.Fatalf("%s: unexpected record: %v", check.path, item)
+			}
+			delete(check.want, item.Title)
+		}
+	}
+}
+
 func TestBulkImportSurvivesNewApplication(t *testing.T) {
 	authFixture(t)
 	loose, store := t.TempDir(), t.TempDir()

@@ -65,13 +65,35 @@ func TestCatalogOutsideNativeBoundsFailsRatherThanTruncating(t *testing.T) {
 	}
 }
 
+func TestLegacyCatalogIgnoresLooseNESWhenApplyingGameLimit(t *testing.T) {
+	authFixture(t)
+	dir := t.TempDir()
+	for i := 0; i < maxGames; i++ {
+		if err := os.WriteFile(filepath.Join(dir, fmt.Sprintf("game-%04d.NES", i)), nil, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(dir, "Classic.sfc"), nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	h := asFixtureAdmin(t, application(dir))
+	r := request(h, "GET", "/api/v1/library", "localhost")
+	var library struct{ Games []game }
+	if err := json.Unmarshal(r.Body.Bytes(), &library); r.Code != 200 || err != nil || len(library.Games) != 1 || library.Games[0].Platform != "snes" {
+		t.Fatalf("legacy catalog should retain its SNES record: %d %s", r.Code, r.Body)
+	}
+	if r := request(h, "GET", "/api/v1/library?include=nes", "localhost"); r.Code != 503 || !strings.Contains(r.Body.String(), `"library_unavailable"`) {
+		t.Fatalf("oversized NES-aware catalog should fail rather than truncate: %d %s", r.Code, r.Body)
+	}
+}
+
 func TestCatalogNormalizesTitleForNativeClients(t *testing.T) {
 	dir := t.TempDir()
 	name := strings.Repeat("a", 241) + "\x01.sfc"
 	if err := os.WriteFile(filepath.Join(dir, name), nil, 0600); err != nil {
 		t.Fatal(err)
 	}
-	games, err := catalog(dir)
+	games, err := catalog(dir, true)
 	if err != nil || len(games) != 1 || games[0].Title != strings.Repeat("a", 240) {
 		t.Fatalf("invalid catalog title: %#v, %v", games, err)
 	}

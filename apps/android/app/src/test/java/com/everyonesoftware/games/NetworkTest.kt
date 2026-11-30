@@ -151,13 +151,13 @@ class NetworkTest {
             tls.server.enqueue(MockResponse().setSocketPolicy(SocketPolicy.NO_RESPONSE))
             gate.signIn(tls.server.url("/"), "fixture", "synthetic-password")
             tls.takeRequest() // login
-            assertEquals("/api/v1/library", tls.takeRequest().path)
+            assertEquals("/api/v1/library?include=nes", tls.takeRequest().path)
             gate.leaveForeground()
             tls.server.enqueue(MockResponse().setBody(ACCOUNT_BODY))
             tls.server.enqueue(MockResponse().setBody("""{"games":[]}"""))
             gate.enterForeground()
             assertEquals("/api/v1/auth/session", tls.takeRequest().path)
-            assertEquals("/api/v1/library", tls.takeRequest().path)
+            assertEquals("/api/v1/library?include=nes", tls.takeRequest().path)
             assertEquals(GamesScreen.SignedIn(Account("fixture", false, true), Catalog.Ready(emptyList())),
                 gate.screen.first { it is GamesScreen.SignedIn && it.catalog is Catalog.Ready })
         }
@@ -178,7 +178,7 @@ class NetworkTest {
             tls.server.enqueue(MockResponse().setResponseCode(204))
             gate.refresh()
             val held = withContext(Dispatchers.IO) { tls.server.takeRequest(3, TimeUnit.SECONDS)!! }
-            assertEquals("/api/v1/library", held.path)
+            assertEquals("/api/v1/library?include=nes", held.path)
             gate.signOut()
             assertEquals(GamesScreen.SignedOut(), gate.screen.value)
             val revocation = withContext(Dispatchers.IO) { tls.server.takeRequest(3, TimeUnit.SECONDS)!! }
@@ -255,16 +255,18 @@ class NetworkTest {
     @Test fun readsAuthorizedCatalogInOrderAndDistinguishesEmptyFromFailure() = runTest {
         HttpsFixture().use { tls ->
             val session = tls.login()
-            tls.server.enqueue(MockResponse().setBody("""{"games":[{"id":"a","title":"Example A","platform":"snes"},{"id":"b","title":"Example B","platform":"gba"}]}"""))
+            tls.server.enqueue(MockResponse().setBody("""{"games":[{"id":"a","title":"Example A","platform":"snes"},{"id":"b","title":"Example B","platform":"gba"},{"id":"c","title":"Example C","platform":"nes"}]}"""))
             tls.server.enqueue(MockResponse().setResponseCode(503))
             tls.server.enqueue(MockResponse().setBody("""{"games":[]}"""))
-            assertEquals(listOf(Game("a", "Example A", "snes"), Game("b", "Example B", "gba")), tls.network.library(session))
+            val games = tls.network.library(session)
+            assertEquals(listOf(Game("a", "Example A", "snes"), Game("b", "Example B", "gba"), Game("c", "Example C", "nes")), games)
+            assertEquals("NES", games.last().platformName)
             val failure = runCatching { tls.network.library(session) }.exceptionOrNull()
             assertEquals(503, (failure as GamesHttpException).status)
             assertTrue(tls.network.library(session).isEmpty())
             tls.server.takeRequest(3, TimeUnit.SECONDS)!! // login
             val library = tls.server.takeRequest(3, TimeUnit.SECONDS)!!
-            assertEquals("GET /api/v1/library HTTP/1.1", library.requestLine)
+            assertEquals("GET /api/v1/library?include=nes HTTP/1.1", library.requestLine)
             assertEquals("games_session=synthetic", library.getHeader("Cookie"))
             assertEquals(SESSION_ID, library.getHeader("X-Games-Session"))
         }

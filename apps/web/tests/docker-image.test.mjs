@@ -35,7 +35,7 @@ test('staging reloads the saved image before smoke, retries a reset, and records
   let server;
   try {
     const id = createHash('sha256').update('Smoke_Test.SFC').digest('hex');
-    const uploaded = { id: 'fixture-upload', title: 'Upload Smoke', platform: 'gba' };
+    const uploaded = { id: 'fixture-upload', title: 'Upload Smoke', platform: 'nes' };
     const loose = { id, title: 'Smoke Test', platform: 'snes' };
     const responses = {
       '/': '<title>Games</title>',
@@ -90,9 +90,9 @@ test('staging reloads the saved image before smoke, retries a reset, and records
           res.writeHead(req.method === 'POST' ? 201 : 200).end(JSON.stringify({ username: 'reader', admin: false, canUpload }));
         });
       }
-      if (req.url === '/api/v1/library') {
+      if (req.url === '/api/v1/library' || req.url === '/api/v1/library?include=nes') {
         if (!account) return res.writeHead(401).end('{}');
-        return res.end(JSON.stringify({ games: committed ? [loose, uploaded] : [loose] }));
+        return res.end(JSON.stringify({ games: committed && req.url.endsWith('?include=nes') ? [loose, uploaded] : [loose] }));
       }
       if (req.url === '/api/v1/imports' && req.method === 'POST') {
         assert.equal(req.headers['x-games-request'], '1');

@@ -34,9 +34,9 @@ type game struct {
 	Platform string `json:"platform"`
 }
 
-var platforms = map[string]string{".sfc": "snes", ".smc": "snes", ".cue": "psx", ".chd": "psx", ".pbp": "psx", ".gba": "gba"}
+var platforms = map[string]string{".nes": "nes", ".sfc": "snes", ".smc": "snes", ".cue": "psx", ".chd": "psx", ".pbp": "psx", ".gba": "gba"}
 
-func catalog(dir string) ([]game, error) {
+func catalog(dir string, includeNES bool) ([]game, error) {
 	f, err := os.Open(dir)
 	if err != nil {
 		return nil, err
@@ -58,7 +58,7 @@ func catalog(dir string) ([]game, error) {
 		}
 		ext := filepath.Ext(name)
 		platform := platforms[strings.ToLower(ext)]
-		if platform == "" {
+		if platform == "" || (platform == "nes" && !includeNES) {
 			continue
 		}
 		info, err := e.Info()
@@ -173,8 +173,9 @@ func applicationWithImportStore(dir string, imports *importStore) http.Handler {
 			return accounts.publishImport(w, r, publish)
 		})
 	})
-	mux.HandleFunc("GET /api/v1/library", func(w http.ResponseWriter, _ *http.Request) {
-		games, err := imports.readCatalog(dir)
+	mux.HandleFunc("GET /api/v1/library", func(w http.ResponseWriter, r *http.Request) {
+		// Older clients reject the entire catalog on an unknown platform.
+		games, err := imports.readCatalog(dir, r.URL.Query().Get("include") == "nes")
 		if err != nil {
 			sendJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "library_unavailable"})
 			return

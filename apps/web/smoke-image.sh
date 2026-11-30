@@ -110,9 +110,9 @@ for asset in app.js upload.js styles.css favicon.svg; do
   body=$("${request[@]}" --fail "$base/$asset")
   [[ -n $body ]] || { printf 'Empty asset: %s\n' "$asset" >&2; exit 1; }
 done
-printf 'Synthetic upload smoke bytes\n' >"$temp/upload.gba"
-manifest='{"games":[{"title":"Upload Smoke","platform":"gba","files":["upload.gba"]}]}'
-upload=("${mutation[@]}" --form-string "manifest=$manifest" --form "file=@$temp/upload.gba")
+printf 'Synthetic upload smoke bytes\n' >"$temp/upload.NES"
+manifest='{"games":[{"title":"Upload Smoke","platform":"nes","files":["upload.NES"]}]}'
+upload=("${mutation[@]}" --form-string "manifest=$manifest" --form "file=@$temp/upload.NES")
 unauthorized=$("${request[@]}" --output /dev/null --write-out '%{http_code}' "${upload[@]}" "$base/api/v1/imports")
 expect 'Unauthorized upload' "$unauthorized" 401
 upload_status() {
@@ -125,9 +125,10 @@ grant() {
 expect 'Read-only account upload' "$(upload_status)" 403
 grant true
 receipt=$("${request[@]}" --fail "${reader[@]}" "${upload[@]}" "$base/api/v1/imports")
-[[ $receipt == *'"title":"Upload Smoke","platform":"gba"'* && $receipt == *'"skipped":0}' ]] || { printf 'Missing upload receipt\n' >&2; exit 1; }
-uploaded=$("${request[@]}" --fail "${reader[@]}" "$base/api/v1/library")
-[[ $uploaded == *'"title":"Upload Smoke","platform":"gba"'* && $uploaded == *'"title":"Smoke Test","platform":"snes"'* ]] || { printf 'Missing uploaded or original library record\n' >&2; exit 1; }
+[[ $receipt == *'"title":"Upload Smoke","platform":"nes"'* && $receipt == *'"skipped":0}' ]] || { printf 'Missing upload receipt\n' >&2; exit 1; }
+uploaded=$("${request[@]}" --fail "${reader[@]}" "$base/api/v1/library?include=nes")
+[[ $uploaded == *'"title":"Upload Smoke","platform":"nes"'* && $uploaded == *'"title":"Smoke Test","platform":"snes"'* ]] || { printf 'Missing uploaded or original library record\n' >&2; exit 1; }
+expect 'Legacy catalog after NES upload' "$("${request[@]}" --fail "${reader[@]}" "$base/api/v1/library")" "$catalog"
 grant false
 docker container rm -f "$container" >/dev/null
 container=
@@ -137,6 +138,6 @@ expect 'Setup stays closed after container recreation' "$("${request[@]}" --fail
 admin_session=$(login admin "$admin_password")
 reader_session=$(login reader "$reader_password")
 reader=(--cookie "$temp/reader.cookies" -H "X-Games-Session: $reader_session")
-expect 'Catalog after container recreation' "$("${request[@]}" --fail "${reader[@]}" "$base/api/v1/library")" "$uploaded"
+expect 'Catalog after container recreation' "$("${request[@]}" --fail "${reader[@]}" "$base/api/v1/library?include=nes")" "$uploaded"
 expect 'Upload after revoking permission and recreating' "$(upload_status)" 403
 printf 'Games image smoke passed: %s\n' "$image"

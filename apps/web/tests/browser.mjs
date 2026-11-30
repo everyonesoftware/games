@@ -124,7 +124,7 @@ try {
     await expires.route('**/api/v1/auth/session', (route) => route.fulfill({ status: 200, json: {
       username: 'expiry-reader', admin: false, canUpload: false, sessionId: 'e'.repeat(43), expiresAt: '2030-01-01T00:01:00Z',
     } }));
-    await expires.route('**/api/v1/library', (route) => route.fulfill({ status: 200, json: {
+    await expires.route(/\/api\/v1\/library(?:\?include=nes)?$/, (route) => route.fulfill({ status: 200, json: {
       games: [{ id: 'expiry-game', title: 'Private expiry game', platform: 'gba' }],
     } }));
     await expires.route('**/api/v1/version', (route) => route.fulfill({ status: 200, json: { version: '0.1.0' } }));
@@ -286,7 +286,7 @@ try {
   await page.getByRole('link', { name: 'Library' }).click();
 
   await rename(library, `${library}-offline`);
-  const failedRequest = page.waitForResponse((response) => response.url().endsWith('/api/v1/library'));
+  const failedRequest = page.waitForResponse((response) => new URL(response.url()).pathname === '/api/v1/library');
   await page.getByRole('button', { name: 'Refresh library' }).click();
   assert.equal((await failedRequest).status(), 503);
   await page.getByText('Library unavailable.', { exact: false }).waitFor();
@@ -371,6 +371,25 @@ try {
   assert.deepEqual(errors, []);
   console.log('Chromium PASS: real upload review, raw-stem CHD grouping and filename order, oversized replacement reset, drag and drop, platform assignment, deselection, dismiss, library readback, duplicate retry, and 320px upload UI.');
 
+  await page.getByRole('link', { name: 'Add games' }).click();
+  await page.getByRole('button', { name: 'Choose files' }).waitFor();
+  await page.locator('#upload-files').setInputFiles([
+    uploadFile('NES Lower.nes', 'lowercase NES fixture'), uploadFile('NES Upper.NES', 'uppercase NES fixture'),
+  ]);
+  for (const title of ['NES Lower', 'NES Upper']) {
+    const row = page.locator('#upload-rows > li').filter({ has: page.getByRole('checkbox', { name: `Include ${title}`, exact: true }) });
+    assert.equal(await row.getByText('Ready', { exact: true }).isVisible(), true, `${title} should be ready automatically`);
+    assert.equal(await row.getByText('NES', { exact: true }).isVisible(), true);
+  }
+  await page.getByRole('button', { name: 'Upload 2 games', exact: true }).click();
+  await page.getByRole('heading', { name: '2 games added' }).waitFor();
+  await page.getByRole('link', { name: 'View library' }).click();
+  await page.getByText('8 games', { exact: true }).waitFor();
+  await page.getByLabel('Platform', { exact: true }).selectOption('nes');
+  assert.deepEqual(await page.locator('#games li strong').allTextContents(), ['NES Lower', 'NES Upper']);
+  await page.getByLabel('Platform', { exact: true }).selectOption('');
+  console.log('Chromium PASS: automatic .nes and .NES uploads, library readback, and NES filtering.');
+
   await page.getByRole('link', { name: 'Settings' }).click();
   await page.getByRole('list', { name: 'Accounts' }).getByText(admin, { exact: true }).waitFor();
   const createAccount = page.getByRole('group', { name: 'Create an account' });
@@ -396,7 +415,7 @@ try {
   assert.equal(await reader.getByRole('heading', { name: 'Accounts' }).count(), 0);
   assert.equal((await reader.request.get(`${base}/api/v1/accounts`)).status(), 403);
   await reader.getByRole('link', { name: 'Library' }).click();
-  await reader.getByText('6 games', { exact: true }).waitFor();
+  await reader.getByText('8 games', { exact: true }).waitFor();
   await reader.getByRole('link', { name: 'Add games' }).click();
   const denied = reader.getByText('Your account does not have upload permission.', { exact: false });
   await denied.waitFor();
@@ -534,7 +553,7 @@ try {
       } : { version: '0.1.0' }));
       return;
     }
-    if (request.url !== '/api/v1/library') {
+    if (!['/api/v1/library', '/api/v1/library?include=nes'].includes(request.url)) {
       get(new URL(request.url, base), (upstream) => {
         response.writeHead(upstream.statusCode, upstream.headers);
         upstream.pipe(response);
@@ -556,7 +575,7 @@ try {
     const contractPage = await browser.newPage();
     contractPage.setDefaultTimeout(8000);
     body = atLimit;
-    const initialResponse = contractPage.waitForResponse((response) => response.url().endsWith('/api/v1/library'));
+    const initialResponse = contractPage.waitForResponse((response) => new URL(response.url()).pathname === '/api/v1/library');
     await contractPage.goto(`http://127.0.0.1:${fixtures.address().port}`);
     const headers = (await initialResponse).headers();
     assert.equal(headers['transfer-encoding'], 'chunked');

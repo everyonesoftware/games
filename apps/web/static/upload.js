@@ -1,5 +1,5 @@
 const endpoint = '/api/v1/imports';
-const detected = new Map([['sfc', 'snes'], ['smc', 'snes'], ['chd', 'psx'], ['pbp', 'psx'], ['gba', 'gba']]);
+const detected = new Map([['nes', 'nes'], ['sfc', 'snes'], ['smc', 'snes'], ['chd', 'psx'], ['pbp', 'psx'], ['gba', 'gba']]);
 const generic = new Set(['bin', 'rom']);
 const discSuffix = /^(.+?)\s*\((?:disc|disk)\s+([0-9]+)\)$/i;
 const errors = new Map([

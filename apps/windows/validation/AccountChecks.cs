@@ -139,7 +139,7 @@ static class AccountChecks
             await Reply("GET /api/v1/auth/session", "200 OK", AccountJson, expectedCookie: Cookie);
             Require(await readAccount == await signin, "Session account shape changed");
             var readLibrary = client.ReadAsync(origin, token);
-            await Reply("GET /api/v1/library", "200 OK", """{"games":[{"id":"synthetic","title":"Synthetic game","platform":"gba"}]}""",
+            await Reply("GET /api/v1/library?include=nes", "200 OK", """{"games":[{"id":"synthetic","title":"Synthetic game","platform":"gba"}]}""",
                 "Set-Cookie: games_session=unsolicited; Path=/api/v1\r\n", expectedCookie: Cookie);
             Require((await readLibrary).Single().Id == "synthetic", "Authenticated read did not yield the library");
             var readVersion = client.ReadVersionAsync(origin, token);
@@ -147,7 +147,7 @@ static class AccountChecks
             Require(await readVersion == new Version(0, 2, 0), "Authenticated read did not yield the server version");
 
             var redirect = client.ReadAsync(origin, token);
-            await Reply("GET /api/v1/library", "307 Temporary Redirect", extra: $"Location: {foreign}api/v1/library\r\n", expectedCookie: Cookie);
+            await Reply("GET /api/v1/library?include=nes", "307 Temporary Redirect", extra: $"Location: {foreign}api/v1/library\r\n", expectedCookie: Cookie);
             await ExpectStatus(() => redirect, HttpStatusCode.TemporaryRedirect);
             Require(!redirectTarget.Pending(), "Protected request followed a redirect");
 
@@ -190,7 +190,7 @@ static class AccountChecks
                 await ExpectStatus(() => fresh.ReadAsync(origin, token), HttpStatusCode.Unauthorized);
             }
 
-            foreach (var path in new[] { "/api/v1/version", "/api/v1/library", "/api/v1/auth/session" })
+            foreach (var path in new[] { "/api/v1/version", "/api/v1/library?include=nes", "/api/v1/auth/session" })
             {
                 var expiring = new LibraryClient();
                 var loggedIn = Login(expiring, origin, token);
@@ -199,7 +199,7 @@ static class AccountChecks
                 Task expired = path switch
                 {
                     "/api/v1/version" => expiring.ReadVersionAsync(origin, token),
-                    "/api/v1/library" => expiring.ReadAsync(origin, token),
+                    "/api/v1/library?include=nes" => expiring.ReadAsync(origin, token),
                     _ => expiring.ReadAccountAsync(origin, token),
                 };
                 await Reply($"GET {path}", "401 Unauthorized", """{"error":"unauthorized"}""", expectedCookie: Cookie);

@@ -32,7 +32,7 @@ private const val SESSION_BINDING = "X-Games-Session"
 private val sessionIdPattern = Regex("[A-Za-z0-9_-]{43}")
 private val utcExpiryPattern = Regex("[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\\.[0-9]{1,9})?(?:Z|\\+00:00)")
 private val jsonMediaType = "application/json".toMediaType()
-private val platforms = mapOf("snes" to "Super Nintendo", "psx" to "PlayStation", "gba" to "Game Boy Advance")
+private val platforms = mapOf("nes" to "NES", "snes" to "Super Nintendo", "psx" to "PlayStation", "gba" to "Game Boy Advance")
 
 data class Game(val id: String, val title: String, val platform: String) {
     val platformName get() = platforms.getValue(platform)
@@ -71,10 +71,12 @@ internal class GamesSession(
         account = info.account
     }
 
-    fun request(path: String, consume: Boolean = false): Request.Builder {
+    fun request(path: String, consume: Boolean = false, query: Pair<String, String>? = null): Request.Builder {
         val cookie = (if (consume) token.getAndSet(null) else token.get())
             ?: throw GamesHttpException(401)
-        val url = origin.newBuilder().encodedPath(path).build()
+        val url = origin.newBuilder().encodedPath(path).apply {
+            query?.let { (name, value) -> addQueryParameter(name, value) }
+        }.build()
         if (remainingMillis() == 0L || !cookie.matches(url)) {
             invalidate()
             throw GamesHttpException(401)
@@ -177,7 +179,7 @@ internal class GamesNetwork(
     }
 
     suspend fun library(session: GamesSession): List<Game> = try {
-        val body = read(session.request("/api/v1/library"), CATALOG_LIMIT).body
+        val body = read(session.request("/api/v1/library", query = "include" to "nes"), CATALOG_LIMIT).body
         withContext(Dispatchers.Default) { parseLibrary(body) }
     } catch (e: GamesHttpException) {
         if (e.status == 401) session.invalidate()

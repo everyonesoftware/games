@@ -44,9 +44,12 @@ static async Task LibraryContract()
     using var http = new HttpClient(server);
     var client = new LibraryClient(http);
     await client.SignInAsync(endpoint!, "fixture-user", "fixture-password-only");
+    var expected = new[] { new Game("s1", "One", "snes"), new Game("p2", "Two", "psx"), new Game("g3", "Three", "gba"), new Game("n4", "Four", "nes") };
+    server.Response = Catalog(expected);
     var games = await client.ReadAsync(endpoint!);
-    Require(games.SequenceEqual([new Game("s1", "One", "snes"), new Game("p2", "Two", "psx"), new Game("g3", "Three", "gba")]), "Library did not retain the exact records/order");
-    Require(server.LastUri?.AbsoluteUri == "https://library.example:8443/api/v1/library", "Library route mismatch");
+    Require(games.SequenceEqual(expected), "Library did not retain the exact records/order");
+    Require(games[^1].PlatformName == "NES", "The NES platform label was not shown");
+    Require(server.LastUri?.AbsoluteUri == "https://library.example:8443/api/v1/library?include=nes", "Library route mismatch");
     server.Response = """{"games":[]}""";
     Require((await client.ReadAsync(endpoint!)).Count == 0, "A real empty collection was not empty");
     string titleAtLimit = string.Concat(Enumerable.Repeat("🎮", 120));

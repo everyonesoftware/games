@@ -8,7 +8,7 @@ A local-first game library with a self-hosted web server and native clients. Gam
 
 ## Run the web app
 
-Create `library/` at the repository root and add supported files at its top level, or set `GAMES_LIBRARY_DIR` in a copy of `.env.example`. The scanner recognizes `.sfc`, `.smc`, `.cue`, `.chd`, `.pbp`, and `.gba`. It indexes names only and does not validate file contents.
+Create `library/` at the repository root and add supported files at its top level, or set `GAMES_LIBRARY_DIR` in a copy of `.env.example`. The scanner recognizes `.nes`, `.sfc`, `.smc`, `.cue`, `.chd`, `.pbp`, and `.gba`, regardless of extension case. It indexes names only and does not validate file contents.
 
 ```sh
 mkdir -p library

@@ -7,7 +7,7 @@ public sealed record Game(string Id, string Title, string Platform)
 {
     public string PlatformName => Platform switch
     {
-        "snes" => "Super Nintendo", "psx" => "PlayStation", "gba" => "Game Boy Advance", _ => Platform
+        "nes" => "NES", "snes" => "Super Nintendo", "psx" => "PlayStation", "gba" => "Game Boy Advance", _ => Platform
     };
 }
 
@@ -31,7 +31,7 @@ public sealed partial class LibraryClient
     public async Task<IReadOnlyList<Game>> ReadAsync(Uri server, CancellationToken cancellationToken = default)
     {
         var session = RequireSession(server);
-        using var json = await GetAsync(session, "/api/v1/library", MaxCatalogBytes, cancellationToken).ConfigureAwait(false);
+        using var json = await GetAsync(session, "/api/v1/library?include=nes", MaxCatalogBytes, cancellationToken).ConfigureAwait(false);
         if (json.RootElement.ValueKind != JsonValueKind.Object ||
             !json.RootElement.TryGetProperty("games", out var games) || games.ValueKind != JsonValueKind.Array)
             throw new InvalidDataException("Expected a games array.");
@@ -45,7 +45,7 @@ public sealed partial class LibraryClient
             string id = ReadString(entry, "id", maxLength: 128);
             string title = ReadString(entry, "title", maxLength: 240);
             string platform = ReadString(entry, "platform");
-            if (!ids.Add(id) || platform is not ("snes" or "psx" or "gba"))
+            if (!ids.Add(id) || platform is not ("nes" or "snes" or "psx" or "gba"))
                 throw new InvalidDataException("Duplicate ID or unsupported platform.");
             results.Add(new Game(id, title, platform));
         }

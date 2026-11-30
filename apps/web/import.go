@@ -15,6 +15,7 @@ import (
 
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -76,7 +77,7 @@ func validImportTitle(title string) bool {
 }
 
 func validImportPlatform(platform string) bool {
-	return platform == "snes" || platform == "psx" || platform == "gba"
+	return platform == "nes" || platform == "snes" || platform == "psx" || platform == "gba"
 }
 
 func uploadExtension(name, platform string) (string, bool) {
@@ -237,8 +238,8 @@ func (s *importStore) catalog(root *os.Root) ([]game, error) {
 	return games, nil
 }
 
-func (s *importStore) readCatalog(looseDir string) ([]game, error) {
-	games, err := catalog(looseDir)
+func (s *importStore) readCatalog(looseDir string, includeNES bool) ([]game, error) {
+	games, err := catalog(looseDir, includeNES)
 	if err != nil || s.dir == "" {
 		return games, err
 	}
@@ -248,6 +249,9 @@ func (s *importStore) readCatalog(looseDir string) ([]game, error) {
 	}
 	defer root.Close()
 	imported, err := s.catalog(root)
+	if !includeNES {
+		imported = slices.DeleteFunc(imported, func(g game) bool { return g.Platform == "nes" })
+	}
 	return append(games, imported...), err
 }
 
@@ -400,7 +404,7 @@ func (s *importStore) upload(w http.ResponseWriter, r *http.Request, looseDir st
 		sendJSON(w, http.StatusOK, receipt)
 		return
 	}
-	loose, err := catalog(looseDir)
+	loose, err := catalog(looseDir, true)
 	if err != nil {
 		apiFailure(w, http.StatusServiceUnavailable, "library_unavailable")
 		return

@@ -1,7 +1,7 @@
 import { setupUpload } from './upload.js';
 
 const $ = (id) => document.getElementById(id);
-const platforms = new Map([['snes', 'SNES'], ['psx', 'PlayStation'], ['gba', 'Game Boy Advance']]);
+const platforms = new Map([['nes', 'NES'], ['snes', 'SNES'], ['psx', 'PlayStation'], ['gba', 'Game Boy Advance']]);
 const maxCatalogBytes = 1 << 20;
 const maxGames = 2000;
 let games = null;
@@ -133,7 +133,7 @@ function renderGames() {
     const icon = document.createElement('span');
     icon.className = `game-icon ${game.platform}`;
     icon.setAttribute('aria-hidden', 'true');
-    icon.textContent = {snes: '16', psx: 'CD', gba: '32'}[game.platform];
+    icon.textContent = {nes: '8', snes: '16', psx: 'CD', gba: '32'}[game.platform];
     const title = document.createElement('strong');
     title.textContent = game.title;
     const badge = document.createElement('span');
@@ -157,7 +157,7 @@ async function loadLibrary() {
   games = null;
   renderGames();
   try {
-    const items = validateCatalog(await getJSON(context, '/api/v1/library', maxCatalogBytes));
+    const items = validateCatalog(await getJSON(context, '/api/v1/library?include=nes', maxCatalogBytes));
     if (generation !== libraryGeneration) return;
     games = items;
     renderGames();
