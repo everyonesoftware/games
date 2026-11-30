@@ -24,7 +24,7 @@ const (
 	maxAccountFile        = 128 << 10
 	maxPassword           = 256
 	maxSessionsPerAccount = 16
-	sessionLifetime       = 24 * time.Hour
+	sessionLifetime       = 7 * 24 * time.Hour
 )
 
 var errAccountConfig = errors.New("invalid Games account configuration")

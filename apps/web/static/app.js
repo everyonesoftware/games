@@ -15,6 +15,15 @@ let refreshCoverThumbnail;
 let libraryGeneration = 0;
 let session;
 const sessionChanges = new BroadcastChannel('games-session-changes');
+const signOutKey = (id) => `games.pending-sign-out.${id}`;
+let pendingSignOut;
+let signOutStorageUnreadable = false;
+const accountEntryBlocked = () => Boolean(pendingSignOut || signOutStorageUnreadable);
+const retrySignOut = document.createElement('button');
+retrySignOut.type = 'button';
+retrySignOut.textContent = 'Retry sign-out';
+retrySignOut.hidden = true;
+$('login-notice').parentElement.after(retrySignOut);
 
 function banner(id, focus) {
   const text = $(id);
@@ -31,7 +40,8 @@ function banner(id, focus) {
   return show;
 }
 
-const loginNotice = banner('login-notice', () => $($('setup-form').hidden ? 'login-username' : 'setup-username'));
+const loginNotice = banner('login-notice', () => !retrySignOut.hidden ? retrySignOut :
+  accountEntryBlocked() ? $('sign-in-title') : $($('setup-form').hidden ? 'login-username' : 'setup-username'));
 const libraryNotice = banner('library-notice', () => $('refresh').disabled ? $('library-title') : $('refresh'));
 const versionNotice = banner('update-status', () => $('check').disabled ? $('settings-title') : $('check'));
 const accountNotice = banner('account-notice', () => $('accounts-title'));
@@ -62,7 +72,7 @@ function activeSession(context) {
 
 function workspaceSession() {
   const context = session;
-  if (activeSession(context) && context.ready && !$('private-shell').hidden) return context;
+  if (activeSession(context) && context.ready && !$('private-shell').hidden && !signOutBlocks(context)) return context;
 }
 
 function unauthorized(context, status) {
@@ -483,8 +493,71 @@ function scheduleExpiry(context) {
   }, Math.max(0, Math.min(2 ** 31 - 1, context.expiresAt - Date.now())));
 }
 
+function holdSignOut(id) {
+  if (pendingSignOut) return;
+  $('login-controls').disabled = true;
+  clearSession(true);
+  pendingSignOut = {id, busy: false};
+}
+
+function showUnconfirmedSignOut(durable) {
+  loginNotice(durable ? 'The server did not confirm sign-out. Retry before leaving a shared device.' :
+    'The server did not confirm sign-out, and this browser could not save the request. Keep this tab open and retry before leaving a shared device.', true);
+  retrySignOut.hidden = false;
+}
+
+function signOutBlocks(context) {
+  if (accountEntryBlocked()) return true;
+  try {
+    if (localStorage.getItem(signOutKey(context.id)) === null) return false;
+  } catch {
+    signOutStorageUnreadable = true;
+    $('login-controls').disabled = true;
+    clearSession(true);
+    loginNotice('Games could not check for a pending sign-out. Allow site storage and reload to continue.', true);
+    return true;
+  }
+  holdSignOut(context.id);
+  showUnconfirmedSignOut(true);
+  return true;
+}
+
+async function finishSignOut() {
+  const intent = pendingSignOut;
+  if (!intent || intent.busy) return;
+  retrySignOut.hidden = true;
+  if (document.activeElement === document.body) $('sign-in-title').focus();
+  intent.busy = true;
+  const key = signOutKey(intent.id);
+  let durable = false;
+  try {
+    // The binding ID is not the HttpOnly credential. Independent keys prevent
+    // a stale tab from overwriting or deleting another session's intent.
+    localStorage.setItem(key, '1');
+    durable = localStorage.getItem(key) === '1';
+  } catch { /* Still attempt server revocation; don't claim it if unconfirmed. */ }
+  try {
+    const response = await request('/api/v1/auth/logout', {method: 'POST', sessionId: intent.id});
+    if (response.status === 204) {
+      try { localStorage.removeItem(key); } catch { /* A stale marker cannot match a new session. */ }
+      sessionChanges.postMessage('changed');
+      loginNotice();
+    } else if (response.status === 401 && (await response.json()).error === 'authentication_required') {
+      // A peer replaced the cookie. Leave that session alone, and leave the
+      // marker in place in case the initiating cookie is presented again.
+      loginNotice('The browser session changed. Reload to continue with the current session.', true);
+    } else throw new Error('Sign-out unconfirmed');
+    pendingSignOut = undefined;
+    $('login-controls').disabled = false;
+  } catch {
+    showUnconfirmedSignOut(durable);
+  } finally {
+    intent.busy = false;
+  }
+}
+
 function revalidateWorkspace(context, restart = false) {
-  if (!activeSession(context)) return Promise.resolve(false);
+  if (!activeSession(context) || signOutBlocks(context)) return Promise.resolve(false);
   const previous = context.validation;
   if (!restart && previous && !previous.done && !previous.suspended) return previous.result;
   const shell = $('private-shell');
@@ -498,6 +571,7 @@ function revalidateWorkspace(context, restart = false) {
       const data = await readJSON(await request('/api/v1/auth/session', {context}));
       if (!activeSession(context)) return false;
       if (context.validation !== check) return context.validation.result;
+      if (signOutBlocks(context)) return false;
       verifySession(context, data);
       if (context.ready && !document.hidden && !check.suspended) {
         shell.hidden = false;
@@ -519,10 +593,11 @@ function revalidateWorkspace(context, restart = false) {
 }
 
 async function startSession(details, moveFocus) {
+  if (signOutBlocks(details)) return;
   const context = session = {...details, controller: new AbortController()};
   scheduleExpiry(context);
   // A concurrent login can replace the cookie before this response is read.
-  if (!await revalidateWorkspace(context) || !activeSession(context)) return;
+  if (!await revalidateWorkspace(context) || !activeSession(context) || signOutBlocks(context)) return;
   context.ready = true;
   $('login-form').reset();
   loginNotice();
@@ -574,6 +649,12 @@ sessionChanges.addEventListener('message', (event) => {
   // The notification carries no account, session or workspace data. A newer
   // notification supersedes any validation already in flight.
   if (event.data === 'changed' && session) void revalidateWorkspace(session, true);
+});
+window.addEventListener('storage', (event) => {
+  if (session && event.key === signOutKey(session.id) && event.newValue === '1') {
+    holdSignOut(session.id);
+    showUnconfirmedSignOut(true);
+  }
 });
 
 $('refresh-accounts').addEventListener('click', () => manageAccounts());
@@ -698,37 +779,34 @@ $('login-form').addEventListener('submit', async (event) => {
   } catch {
     loginNotice('Could not sign in. Check the server connection and try again.', true);
   } finally {
-    controls.disabled = false;
-    if (!session) $('login-password').focus();
+    if (!accountEntryBlocked()) {
+      controls.disabled = false;
+      if (!session) $('login-password').focus();
+    }
   }
 });
 
-$('logout').addEventListener('click', async () => {
-  const context = workspaceSession();
-  if (!context) return;
-  const controls = $('login-controls');
-  controls.disabled = true;
-  clearSession(true);
-  try {
-    const response = await request('/api/v1/auth/logout', {method: 'POST', sessionId: context.id});
-    if (response.status === 204) sessionChanges.postMessage('changed');
-    else if (response.status !== 401) throw new Error('Sign-out unconfirmed');
-  } catch {
-    loginNotice('The server did not confirm sign-out. Reload and sign out again before leaving a shared device.', true);
-  } finally {
-    controls.disabled = false;
-  }
+$('logout').addEventListener('click', () => {
+  const context = session;
+  // An explicit logout is still permitted when browser storage just failed.
+  if (!activeSession(context) || !context.ready || $('private-shell').hidden) return;
+  holdSignOut(context.id);
+  void finishSignOut();
 });
+retrySignOut.addEventListener('click', finishSignOut);
 
 async function restoreSession() {
   try {
     const response = await request('/api/v1/auth/session');
     if (response.status === 401) showAccountEntry(await checkSetup());
-    else await startSession(validateSession(await readJSON(response)), false);
+    else {
+      await startSession(validateSession(await readJSON(response)), false);
+      if (pendingSignOut) await finishSignOut();
+    }
   } catch (error) {
     loginNotice([accountStorageMessage, operatorSetupMessage].includes(error.message) ? error.message : 'Could not check your session. Sign in to try again.', true);
   } finally {
-    if ($('setup-form').hidden) $('login-controls').disabled = false;
+    if ($('setup-form').hidden && !accountEntryBlocked()) $('login-controls').disabled = false;
   }
 }
 

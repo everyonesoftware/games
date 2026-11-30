@@ -1,5 +1,6 @@
 package com.everyonesoftware.games
 
+import java.io.IOException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
@@ -23,15 +24,25 @@ internal sealed interface Catalog {
 internal sealed interface GamesScreen {
     data class SignedOut(val pending: Boolean = false, val problem: SignInProblem? = null) : GamesScreen
     data object CheckingSession : GamesScreen
+    data object SessionUnavailable : GamesScreen
+    data object SigningOut : GamesScreen
+    data object SignOutUnconfirmed : GamesScreen
     data class SignedIn(val account: Account, val catalog: Catalog) : GamesScreen
 }
 
 internal enum class SignInProblem { REJECTED, THROTTLED, UNAVAILABLE, SESSION_ENDED, SESSION_UNVERIFIED }
 
+internal interface GamesSessionStore {
+    fun load(): String?
+    fun save(value: String)
+    fun clear()
+}
+
 // Access, retained catalog, and job ownership are confined to the model's main scope.
 internal class GamesAccountGate(
     private val network: GamesNetwork,
     private val scope: CoroutineScope,
+    private val store: GamesSessionStore? = null,
     private val rememberOrigin: (HttpUrl) -> Unit,
 ) {
     private val screenState = MutableStateFlow<GamesScreen>(GamesScreen.SignedOut())
@@ -44,6 +55,22 @@ internal class GamesAccountGate(
     private var libraryJob: Job? = null
     private var validationJob: Job? = null
     private var expiryJob: Job? = null
+    private class PendingSignOut(var revoke: (suspend () -> Unit)?, val remoteCanConfirm: Boolean)
+    private var pendingSignOut: PendingSignOut? = null
+    // A failed replacement save and clear can leave a different session on disk.
+    private var savedSessionMayDiffer = false
+
+    fun restore() {
+        if (closed || !foreground || session != null || pendingSignOut != null ||
+            (screenState.value as? GamesScreen.SignedOut)?.pending == true) return
+        val saved = runCatching { store?.load()?.let(network::restore) }.getOrElse {
+            forgetSavedSession()
+            return
+        } ?: return
+        session = saved
+        savedSessionMayDiffer = false
+        revalidate(saved)
+    }
 
     fun leaveForeground() {
         foreground = false
@@ -56,7 +83,7 @@ internal class GamesAccountGate(
     fun enterForeground() {
         if (foreground || closed) return
         foreground = true
-        session?.let(::revalidate)
+        session?.let(::revalidate) ?: restore()
     }
 
     fun canShowPrivate(): Boolean {
@@ -86,18 +113,46 @@ internal class GamesAccountGate(
             session = signedIn
             if (expireIfNeeded(signedIn)) return@launch
             rememberOrigin(origin)
+            savedSessionMayDiffer = store != null
+            saveSession(signedIn)
             scheduleExpiry(signedIn)
             if (foreground) reveal(signedIn) else screenState.value = GamesScreen.CheckingSession
         }
     }
 
     fun signOut() {
-        val signedIn = session ?: return
-        clearSession(keepTokenForLogout = true)
-        scope.launch(start = CoroutineStart.UNDISPATCHED) {
-            // Clearing the UI does not wait for this bounded revocation attempt.
-            withContext(NonCancellable) { runCatching { network.logout(signedIn) } }
+        if (closed || !foreground || screenState.value == GamesScreen.SigningOut) return
+        val pending = pendingSignOut ?: run {
+            val signedIn = session ?: return
+            val revoke = runCatching { network.prepareLogout(signedIn) }.getOrNull()
+            discardSession()
+            PendingSignOut(revoke, remoteCanConfirm = !savedSessionMayDiffer).also { pendingSignOut = it }
         }
+        screenState.value = GamesScreen.SigningOut
+        if (forgetSavedSession()) finishSignOut()
+        val revoke = pending.revoke
+        if (revoke == null) {
+            if (pendingSignOut === pending) screenState.value = GamesScreen.SignOutUnconfirmed
+            return
+        }
+        scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            // After local removal this is best effort only; it cannot change newer state.
+            val revoked = withContext(NonCancellable) { runCatching { revoke() }.isSuccess }
+            if (closed || pendingSignOut !== pending) return@launch
+            if (revoked) {
+                pending.revoke = null
+                if (pending.remoteCanConfirm) {
+                    finishSignOut()
+                    return@launch
+                }
+            }
+            screenState.value = GamesScreen.SignOutUnconfirmed
+        }
+    }
+
+    private fun finishSignOut() {
+        pendingSignOut = null
+        screenState.value = GamesScreen.SignedOut()
     }
 
     fun refresh() {
@@ -105,11 +160,16 @@ internal class GamesAccountGate(
         session?.let(::loadLibrary)
     }
 
+    fun retrySession() {
+        if (foreground && screenState.value == GamesScreen.SessionUnavailable) session?.let(::revalidate)
+    }
+
     fun close() {
         closed = true
         loginJob?.cancel()
         loginJob = null
-        clearSession()
+        pendingSignOut = null
+        clearSession(forgetStored = false)
     }
 
     private fun cancelPrivateReads() {
@@ -119,14 +179,27 @@ internal class GamesAccountGate(
         validationJob = null
     }
 
-    private fun clearSession(problem: SignInProblem? = null, keepTokenForLogout: Boolean = false) {
+    private fun discardSession() {
         cancelPrivateReads()
         expiryJob?.cancel()
         expiryJob = null
-        if (!keepTokenForLogout) session?.invalidate()
+        session?.invalidate()
         session = null
         catalog = Catalog.Loading
+    }
+
+    private fun clearSession(problem: SignInProblem? = null, forgetStored: Boolean = true) {
+        discardSession()
+        if (forgetStored) forgetSavedSession()
         screenState.value = GamesScreen.SignedOut(problem = problem)
+    }
+
+    private fun forgetSavedSession(): Boolean = runCatching { store?.clear() }.isSuccess
+
+    private fun saveSession(signedIn: GamesSession) {
+        val target = store ?: return
+        val snapshot = signedIn.snapshot() ?: return
+        if (runCatching { target.save(snapshot) }.isSuccess || forgetSavedSession()) savedSessionMayDiffer = false
     }
 
     private fun expireIfNeeded(signedIn: GamesSession): Boolean {
@@ -148,6 +221,7 @@ internal class GamesAccountGate(
     private fun revalidate(signedIn: GamesSession) {
         if (expireIfNeeded(signedIn)) return
         screenState.value = GamesScreen.CheckingSession
+        scheduleExpiry(signedIn)
         validationJob = scope.launch {
             val info = try {
                 network.revalidate(signedIn)
@@ -158,7 +232,13 @@ internal class GamesAccountGate(
                 if (session === signedIn && foreground && !expireIfNeeded(signedIn)) {
                     val problem = if ((e as? GamesHttpException)?.status == 401) SignInProblem.SESSION_ENDED
                         else SignInProblem.SESSION_UNVERIFIED
-                    clearSession(problem)
+                    val status = (e as? GamesHttpException)?.status
+                    val retryable = if (status == null) e is IOException else status == 429 || status in 500..599
+                    if (retryable && store != null) {
+                        // Hide private data, but retry the same still-valid session on the next foreground.
+                        catalog = Catalog.Loading
+                        screenState.value = GamesScreen.SessionUnavailable
+                    } else clearSession(problem)
                 }
                 return@launch
             }
@@ -166,6 +246,7 @@ internal class GamesAccountGate(
             if (session !== signedIn || !foreground || expireIfNeeded(signedIn)) return@launch
             signedIn.confirm(info)
             if (expireIfNeeded(signedIn)) return@launch
+            saveSession(signedIn)
             scheduleExpiry(signedIn)
             reveal(signedIn)
         }

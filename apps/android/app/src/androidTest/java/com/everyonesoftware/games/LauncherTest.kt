@@ -23,6 +23,25 @@ import org.junit.runner.RunWith
 
 @RunWith(AndroidJUnit4::class)
 class LauncherTest {
+    @Test fun savedSessionIsSealedAndReadableByANewStore() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val store = AndroidGamesSessionStore(context)
+        val fixture = "synthetic session fixture, not account credentials"
+        val preferences = context.getSharedPreferences("games_session", 0)
+        try {
+            store.save(fixture)
+            val sealed = preferences.getString("sealed", null)!!
+            assertFalse(sealed.contains(fixture))
+            assertEquals(fixture, AndroidGamesSessionStore(context).load())
+            store.save(fixture)
+            assertNotEquals(sealed, preferences.getString("sealed", null))
+            store.clear()
+            assertNull(AndroidGamesSessionStore(context).load())
+        } finally {
+            store.clear()
+        }
+    }
+
     @Test fun freshLaunchShowsOnlySignIn() {
         val instrument = InstrumentationRegistry.getInstrumentation()
         val target = instrument.targetContext

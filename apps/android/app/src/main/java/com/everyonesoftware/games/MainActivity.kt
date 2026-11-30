@@ -128,6 +128,33 @@ class MainActivity : ComponentActivity() {
                     accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
                 }, row(top = 10))
             }
+            GamesScreen.SessionUnavailable -> {
+                addScrollable(content)
+                content.addView(text("Games", if (tv) 34 else 29, sage, bold = true))
+                content.addView(text("Couldn't verify your Games session. Try again or sign out.", 17, muted).apply {
+                    accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
+                }, row(top = 10))
+                val retry = button("Try again", "retry-session") { model.retrySession() }
+                content.addView(retry, row(top = 14, width = -2))
+                content.addView(button("Sign out", "sign-out") { model.signOut() }, row(top = 8, width = -2))
+                focus(retry)
+            }
+            GamesScreen.SigningOut, GamesScreen.SignOutUnconfirmed -> {
+                addScrollable(content)
+                content.addView(text("Games", if (tv) 34 else 29, sage, bold = true))
+                val unconfirmed = screen == GamesScreen.SignOutUnconfirmed
+                val message = if (unconfirmed) {
+                    "Couldn't confirm sign-out. Your library is hidden, but reopening Games may restore your session."
+                } else "Signing out…"
+                content.addView(text(message, 17, muted).apply {
+                    accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
+                }, row(top = 10))
+                if (unconfirmed) {
+                    val retry = button("Retry sign-out", "retry-sign-out") { model.signOut() }
+                    content.addView(retry, row(top = 14, width = -2))
+                    focus(retry)
+                }
+            }
             is GamesScreen.SignedIn -> {
                 if (page == Page.DETAIL && screen.catalog !is Catalog.Loading && selectedGame() == null) {
                     page = Page.LIBRARY

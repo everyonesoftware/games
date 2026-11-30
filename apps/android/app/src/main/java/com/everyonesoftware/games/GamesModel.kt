@@ -21,7 +21,9 @@ class GamesModel(app: Application) : AndroidViewModel(app) {
     val update = updateState.asStateFlow()
     var server: String = preferences.getString("server", "").orEmpty()
         private set
-    private val gate = GamesAccountGate(GamesNetwork(elapsed = SystemClock::elapsedRealtime), viewModelScope) { origin ->
+    private val gate = GamesAccountGate(
+        GamesNetwork(elapsed = SystemClock::elapsedRealtime), viewModelScope, AndroidGamesSessionStore(app),
+    ) { origin ->
         server = origin.toString().removeSuffix("/")
         preferences.edit { putString("server", server) }
     }
@@ -31,6 +33,7 @@ class GamesModel(app: Application) : AndroidViewModel(app) {
     fun start() {
         if (started) return
         started = true
+        gate.restore()
         checkForUpdates()
     }
 
@@ -39,6 +42,7 @@ class GamesModel(app: Application) : AndroidViewModel(app) {
     internal fun leaveForeground() = gate.leaveForeground()
     internal fun canShowPrivate() = gate.canShowPrivate()
     fun refresh() = gate.refresh()
+    fun retrySession() = gate.retrySession()
     fun signOut() = gate.signOut()
 
     override fun onCleared() {

@@ -39,8 +39,8 @@ func secureSession(r *http.Request, configuredHost string) bool {
 	return r.TLS != nil || configuredHost != ""
 }
 
-func writeSessionCookie(w http.ResponseWriter, r *http.Request, configuredHost, value string) {
-	cookie := http.Cookie{Name: sessionCookie, Value: value, Path: "/api/v1", HttpOnly: true, Secure: secureSession(r, configuredHost), SameSite: http.SameSiteStrictMode}
+func writeSessionCookie(w http.ResponseWriter, r *http.Request, configuredHost, value string, expires time.Time) {
+	cookie := http.Cookie{Name: sessionCookie, Value: value, Path: "/api/v1", HttpOnly: true, Secure: secureSession(r, configuredHost), SameSite: http.SameSiteStrictMode, Expires: expires}
 	if value == "" {
 		cookie.MaxAge = -1
 		cookie.Expires = time.Unix(1, 0).UTC()
@@ -199,7 +199,7 @@ func (s *accountStore) login(w http.ResponseWriter, r *http.Request, configuredH
 	expires := now.Add(sessionLifetime)
 	s.sessions[sha256.Sum256([]byte(token))] = authSession{username: username, id: id, expires: expires}
 	s.mu.Unlock()
-	writeSessionCookie(w, r, configuredHost, token)
+	writeSessionCookie(w, r, configuredHost, token, expires)
 	sendJSON(w, 200, sessionView{current.account, id, expires.UTC()})
 }
 
@@ -236,7 +236,7 @@ func (s *accountStore) logout(w http.ResponseWriter, r *http.Request, configured
 	}
 	// An idempotent retry must not send a deletion for a newer browser cookie.
 	if revoked {
-		writeSessionCookie(w, r, configuredHost, "")
+		writeSessionCookie(w, r, configuredHost, "", time.Time{})
 	}
 	w.WriteHeader(http.StatusNoContent)
 }

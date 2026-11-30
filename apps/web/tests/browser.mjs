@@ -116,6 +116,177 @@ try {
     await setup.close();
   }
 
+  const profile = join(temp, 'remembered-login');
+  for (const phase of ['login', 'reopen', 'signed-out']) {
+    const context = await chromium.launchPersistentContext(profile, {
+      ...(process.env.CHROME_BIN ? { executablePath: process.env.CHROME_BIN } : {}), chromiumSandbox: true,
+    });
+    try {
+      const target = context.pages()[0];
+      await target.goto(`${base}/#settings`);
+      if (phase === 'login') {
+        await target.locator('#login-controls:enabled').waitFor();
+        assert.equal(await submitLogin(target, admin, adminPassword), 200);
+      }
+      if (phase === 'signed-out') {
+        await assertSignedOut(target);
+      } else {
+        await target.getByRole('list', { name: 'Accounts' }).getByText(admin, { exact: true }).waitFor({ timeout: 4000 });
+        if (phase === 'reopen') {
+          const logout = target.waitForResponse((response) => response.url().endsWith('/api/v1/auth/logout'));
+          await target.getByRole('button', { name: 'Sign out' }).click();
+          assert.equal((await logout).status(), 204);
+        }
+      }
+    } finally {
+      await context.close();
+    }
+  }
+  console.log('Chromium PASS: sign-in survives browser restart; explicit sign-out survives another restart.');
+
+  // The first POST never reaches Games, so only the browser's pending intent
+  // can stop a valid persistent cookie from restoring the private workspace.
+  const persistent = (name) => chromium.launchPersistentContext(join(temp, name), {
+    ...(process.env.CHROME_BIN ? { executablePath: process.env.CHROME_BIN } : {}), chromiumSandbox: true,
+  });
+  const logoutPath = '**/api/v1/auth/logout';
+  const assertNoPrivateStartup = async (target, requests) => {
+    await assertSignedOut(target);
+    assert.deepEqual(requests, [], 'pending sign-out must not request private UI data');
+    assert.equal(await target.evaluate(() => window.privateShellRevealed), false, 'startup revealed the private shell');
+  };
+  const watchPrivateStartup = async (target) => {
+    const requests = [];
+    target.on('request', (req) => {
+      const path = new URL(req.url()).pathname;
+      if (/^\/api\/v1\/(library|version|imports|accounts)$/.test(path)) requests.push(path);
+    });
+    await target.addInitScript(() => {
+      window.privateShellRevealed = false;
+      new MutationObserver((changes) => {
+        if (changes.some(({target}) => target.id === 'private-shell' && !target.hidden)) window.privateShellRevealed = true;
+      }).observe(document, { subtree: true, attributes: true, attributeFilter: ['hidden'] });
+    });
+    return requests;
+  };
+  const interruptSignOut = async (target) => {
+    const interrupted = target.waitForEvent('requestfailed', { predicate: (req) => req.url().endsWith('/auth/logout') });
+    await target.route(logoutPath, (route) => route.abort('internetdisconnected'), { times: 1 });
+    await target.getByRole('button', { name: 'Sign out' }).click();
+    await interrupted;
+    await assertSignedOut(target);
+    await target.getByText(/did not confirm sign-out/i).waitFor();
+  };
+  let logoutBinding;
+  let context = await persistent('interrupted-signout');
+  try {
+    const target = context.pages()[0];
+    await target.goto(`${base}/#library`);
+    await target.locator('#login-controls:enabled').waitFor();
+    assert.equal(await submitLogin(target, admin, adminPassword), 200);
+    await target.getByRole('heading', { name: 'Library', exact: true }).waitFor();
+    logoutBinding = (await bindingHeaders(target))['X-Games-Session'];
+    await interruptSignOut(target);
+    assert.equal((await bindingHeaders(target))['X-Games-Session'], logoutBinding, 'intercepted POST must leave the real server session active');
+  } finally {
+    await context.close();
+  }
+  context = await persistent('interrupted-signout');
+  try {
+    const target = context.pages()[0];
+    const privateRequests = await watchPrivateStartup(target);
+    await target.route(logoutPath, (route) => route.abort('internetdisconnected'), { times: 1 });
+    await target.goto(`${base}/#library`);
+    const retry = target.getByRole('button', { name: 'Retry sign-out' });
+    const libraryHeading = target.getByRole('heading', { name: 'Library', exact: true });
+    await retry.or(libraryHeading).waitFor({ timeout: 3500 });
+    assert.equal(await libraryHeading.isVisible(), false, 'reopened browser exposed the library after interrupted sign-out');
+    await assertNoPrivateStartup(target, privateRequests);
+    assert.equal(await target.getByRole('button', { name: 'Sign in', exact: true }).isEnabled(), false);
+    const logout = target.waitForResponse((response) => response.url().endsWith('/auth/logout'));
+    await target.getByRole('button', { name: 'Retry sign-out' }).click();
+    const response = await logout;
+    assert.equal(await response.request().headerValue('x-games-session'), logoutBinding);
+    assert.equal(response.status(), 204);
+    await target.locator('#login-controls:enabled').waitFor();
+    await assertNoPrivateStartup(target, privateRequests);
+    assert.equal((await target.request.get(`${base}/api/v1/library`)).status(), 401);
+  } finally {
+    await context.close();
+  }
+  console.log('Chromium PASS: interrupted sign-out survives browser restart, keeps private data hidden and retries only the initiating session.');
+
+  const peer = await browser.newPage();
+  context = await persistent('signout-peer');
+  try {
+    const target = context.pages()[0];
+    for (const tab of [target, peer]) {
+      await tab.goto(`${base}/#library`);
+      await tab.locator('#login-controls:enabled').waitFor();
+      assert.equal(await submitLogin(tab, admin, adminPassword), 200);
+      await tab.getByRole('heading', { name: 'Library', exact: true }).waitFor();
+    }
+    const initiating = await bindingHeaders(target);
+    const distinct = await bindingHeaders(peer);
+    assert.notEqual(distinct['X-Games-Session'], initiating['X-Games-Session']);
+    await interruptSignOut(target);
+    await context.close();
+    context = await persistent('signout-peer');
+    const reopened = context.pages()[0];
+    // Finish a real startup read for the initiating cookie, but replace the
+    // cookie before the client can act on that read. The bound POST must not
+    // revoke or clear the distinct session now carried by the shared jar.
+    const requests = await watchPrivateStartup(reopened);
+    const peerCookies = await peer.context().cookies(`${base}/api/v1/auth/session`);
+    assert.equal(peerCookies.length, 1);
+    await reopened.route('**/api/v1/auth/session', async (route) => {
+      const response = await route.fetch({ maxRedirects: 0 });
+      assert.equal((await response.json()).sessionId, initiating['X-Games-Session']);
+      await context.addCookies(peerCookies);
+      await route.fulfill({ response });
+    }, { times: 1 });
+    const logout = reopened.waitForResponse((response) => response.url().endsWith('/auth/logout'));
+    await reopened.goto(`${base}/#library`);
+    const response = await logout;
+    assert.equal(await response.request().headerValue('x-games-session'), initiating['X-Games-Session']);
+    assert.equal(response.status(), 401);
+    await reopened.getByText(/browser session changed/i).waitFor();
+    await assertNoPrivateStartup(reopened, requests);
+    assert.deepEqual(await bindingHeaders(reopened), distinct);
+    await reopened.route(logoutPath, () => assert.fail('must not retry sign-out for a different active session'));
+    await reopened.reload();
+    await reopened.getByRole('heading', { name: 'Library', exact: true }).waitFor();
+    assert.deepEqual(await bindingHeaders(peer), distinct);
+  } finally {
+    await peer.close();
+    await context.close();
+  }
+  console.log('Chromium PASS: stale re-open sign-out cannot revoke a different active cookie or lock it on the next startup.');
+
+  const noStorage = await browser.newPage();
+  try {
+    await noStorage.goto(`${base}/#library`);
+    await noStorage.locator('#login-controls:enabled').waitFor();
+    assert.equal(await submitLogin(noStorage, admin, adminPassword), 200);
+    await noStorage.getByRole('heading', { name: 'Library', exact: true }).waitFor();
+    const binding = await bindingHeaders(noStorage);
+    await noStorage.evaluate(() => Object.defineProperty(window, 'localStorage', {
+      get() { throw new DOMException('Blocked in this test', 'SecurityError'); },
+    }));
+    await interruptSignOut(noStorage);
+    await noStorage.getByText(/could not save the request.*keep this tab open/i).waitFor();
+    assert.deepEqual(await bindingHeaders(noStorage), binding);
+    assert.equal(await noStorage.getByRole('button', { name: 'Sign in', exact: true }).isEnabled(), false);
+    const logout = noStorage.waitForResponse((response) => response.url().endsWith('/auth/logout'));
+    await noStorage.getByRole('button', { name: 'Retry sign-out' }).click();
+    assert.equal((await logout).status(), 204);
+    await noStorage.locator('#login-controls:enabled').waitFor();
+    assert.equal((await noStorage.request.get(`${base}/api/v1/library`)).status(), 401);
+  } finally {
+    await noStorage.close();
+  }
+  console.log('Chromium PASS: unavailable browser storage never reports an unconfirmed sign-out as complete.');
+
   const expires = await browser.newPage();
   expires.on('pageerror', (error) => errors.push(error.message));
   try {

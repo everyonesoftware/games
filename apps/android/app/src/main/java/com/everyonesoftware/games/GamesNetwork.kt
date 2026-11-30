@@ -30,6 +30,7 @@ private const val ACCOUNT_LIMIT = 16_384L
 private const val SESSION_COOKIE = "games_session"
 private const val SESSION_BINDING = "X-Games-Session"
 private val sessionIdPattern = Regex("[A-Za-z0-9_-]{43}")
+private val accountNamePattern = Regex("[a-z0-9_-]{3,64}")
 private val utcExpiryPattern = Regex("[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\\.[0-9]{1,9})?(?:Z|\\+00:00)")
 private val jsonMediaType = "application/json".toMediaType()
 private val platforms = mapOf("nes" to "NES", "snes" to "Super Nintendo", "psx" to "PlayStation", "gba" to "Game Boy Advance")
@@ -86,6 +87,16 @@ internal class GamesSession(
     }
 
     fun invalidate() { token.set(null) }
+
+    fun snapshot(): String? = token.get()?.let { cookie ->
+        buildJsonObject {
+            put("origin", origin.toString())
+            put("cookie", cookie.toString())
+            put("username", account.username)
+            put("sessionId", id)
+            put("expiresAtMillis", expiresAt)
+        }.toString()
+    }
 }
 
 sealed interface UpdateStatus {
@@ -154,19 +165,36 @@ internal class GamesNetwork(
         val reply = read(Request.Builder().url(url).gamesPost(body.toString()), ACCOUNT_LIMIT)
         val info = sessionInfo(reply.body)
         val cookie = Cookie.parseAll(url, reply.headers).filter { it.name == SESSION_COOKIE }.singleOrNull()
-        if (cookie == null || !cookie.hostOnly || !cookie.secure || !cookie.httpOnly ||
-            cookie.path != "/api/v1" || cookie.value.isEmpty() || cookie.expiresAt <= now()) {
+        if (!validCookie(cookie, url)) {
             throw IOException("Missing or invalid Games session")
         }
-        return GamesSession(info, origin, cookie, now, elapsed)
+        return GamesSession(info, origin, requireNotNull(cookie), now, elapsed)
     }
+
+    fun restore(raw: String): GamesSession {
+        val item = Json.parseToJsonElement(raw).jsonObject
+        val origin = requireNotNull(serverOrigin(item.text("origin")))
+        val url = origin.newBuilder().encodedPath("/api/v1/auth/session").build()
+        val username = item.text("username")
+        val id = item.text("sessionId")
+        val expiry = item.getValue("expiresAtMillis").jsonPrimitive.long
+        val cookie = Cookie.parse(url, item.text("cookie"))
+        require(username.matches(accountNamePattern) && id.matches(sessionIdPattern) && expiry in 1..253402300799999L)
+        require(validCookie(cookie, url))
+        // Roles come only from the server's current session read, never from disk.
+        return GamesSession(SessionInfo(Account(username, false, false), id, expiry), origin, requireNotNull(cookie), now, elapsed)
+    }
+
+    private fun validCookie(cookie: Cookie?, url: HttpUrl): Boolean =
+        cookie != null && cookie.name == SESSION_COOKIE && cookie.hostOnly && cookie.secure && cookie.httpOnly &&
+            cookie.path == "/api/v1" && cookie.value.isNotEmpty() && cookie.expiresAt > now() && cookie.matches(url)
 
     private fun sessionInfo(raw: String): SessionInfo {
         val item = Json.parseToJsonElement(raw).jsonObject
         val name = item.text("username")
         val id = item.text("sessionId")
         val expiry = item.text("expiresAt")
-        require(name.matches(Regex("[a-z0-9_-]{3,64}")) && id.matches(sessionIdPattern) && expiry.matches(utcExpiryPattern))
+        require(name.matches(accountNamePattern) && id.matches(sessionIdPattern) && expiry.matches(utcExpiryPattern))
         val expiresAt = Instant.parse(expiry).toEpochMilli()
         require(expiresAt > now())
         return SessionInfo(Account(name, item.boolean("admin"), item.boolean("canUpload")), id, expiresAt)
@@ -186,8 +214,13 @@ internal class GamesNetwork(
         throw e
     }
 
-    suspend fun logout(session: GamesSession) {
-        read(session.request("/api/v1/auth/logout", consume = true).gamesPost(""), 0)
+    fun prepareLogout(session: GamesSession): suspend () -> Unit {
+        // Consume the live token once; only this exact, bound logout request can be retried.
+        val request = session.request("/api/v1/auth/logout", consume = true).gamesPost("").build()
+        return {
+            if (session.remainingMillis() == 0L) throw IOException("Session expired")
+            read(request.newBuilder(), 0, expectedStatus = 204)
+        }
     }
 
     suspend fun update(url: HttpUrl, packageId: String, installed: Int) =
@@ -204,7 +237,11 @@ internal class GamesNetwork(
 
     private class Reply(val body: String, val headers: Headers)
 
-    private suspend fun read(request: Request.Builder, limit: Long): Reply = suspendCancellableCoroutine { continuation ->
+    private suspend fun read(
+        request: Request.Builder,
+        limit: Long,
+        expectedStatus: Int? = null,
+    ): Reply = suspendCancellableCoroutine { continuation ->
         val call = client.newCall(request.header("Accept", "application/json").build())
         continuation.invokeOnCancellation { call.cancel() }
         call.enqueue(object : Callback {
@@ -212,7 +249,9 @@ internal class GamesNetwork(
             override fun onResponse(call: Call, response: Response) {
                 val result = runCatching {
                     response.use {
-                        if (!it.isSuccessful) throw GamesHttpException(it.code)
+                        if (!it.isSuccessful || (expectedStatus != null && it.code != expectedStatus)) {
+                            throw GamesHttpException(it.code)
+                        }
                         val body = it.body ?: throw IOException("Missing response")
                         val source = body.source()
                         if (body.contentLength() > limit || source.request(limit + 1)) throw IOException("Response too large")

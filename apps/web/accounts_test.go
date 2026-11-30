@@ -118,6 +118,10 @@ func TestSessionMetadataAndBinding(t *testing.T) {
 	a := call("POST", "/auth/login", credentials, nil, "")
 	idA, expiresA := readSession(a)
 	cookieA := a.Result().Cookies()[0]
+	deadline, err := time.Parse(time.RFC3339Nano, expiresA)
+	if err != nil || !cookieA.Expires.Equal(deadline.Truncate(time.Second)) {
+		t.Fatal("login cookie must persist across browser restarts, up to the seven-day server deadline")
+	}
 	b := call("POST", "/auth/login", credentials, nil, "")
 	idB, _ := readSession(b)
 	cookieB := b.Result().Cookies()[0]
@@ -134,7 +138,7 @@ func TestSessionMetadataAndBinding(t *testing.T) {
 			t.Fatal("two active sessions share a sessionId")
 		}
 		expiry, err := time.Parse(time.RFC3339, expiresA)
-		if err != nil || !strings.HasSuffix(expiresA, "Z") || expiry.Before(before.Add(24*time.Hour-time.Second)) || expiry.After(time.Now().Add(24*time.Hour)) {
+		if err != nil || !strings.HasSuffix(expiresA, "Z") || expiry.Before(before.Add(7*24*time.Hour-time.Second)) || expiry.After(time.Now().Add(7*24*time.Hour)) {
 			t.Fatalf("invalid expiry: %q (%v)", expiresA, err)
 		}
 		for _, binding := range []string{"", idA} {
