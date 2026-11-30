@@ -32,6 +32,8 @@ test('staging reloads the saved image before smoke, retries a reset, and records
   const setupCalls = [];
   let adminCreated = false;
   const sessions = new Map();
+  const coverOperations = [];
+  let coverPreference;
   let server;
   try {
     const id = createHash('sha256').update('Smoke_Test.SFC').digest('hex');
@@ -41,6 +43,7 @@ test('staging reloads the saved image before smoke, retries a reset, and records
       '/': '<title>Games</title>',
       '/app.js': 'console.log("games");',
       '/upload.js': 'console.log("uploads");',
+      '/cover-picker.js': 'export {};',
       '/styles.css': 'body {}',
       '/favicon.svg': '<svg/>',
       '/api/v1/version': JSON.stringify({ version }),
@@ -93,6 +96,21 @@ test('staging reloads the saved image before smoke, retries a reset, and records
       if (req.url === '/api/v1/library' || req.url === '/api/v1/library?include=nes') {
         if (!account) return res.writeHead(401).end('{}');
         return res.end(JSON.stringify({ games: committed && req.url.endsWith('?include=nes') ? [loose, uploaded] : [loose] }));
+      }
+      if (req.url === `/api/v1/cover-preferences/${id}`) {
+        assert.ok(binding && binding === sessions.get(account));
+        coverOperations.push(`${req.method} ${account}`);
+        if (req.method === 'GET') return res.end(JSON.stringify(account === 'reader' && coverPreference || { selected:'automatic', urls:[], revision:0 }));
+        assert.equal(req.method, 'PUT');
+        assert.equal(account, 'reader');
+        assert.equal(req.headers['x-games-request'], '1');
+        let body = '';
+        return req.setEncoding('utf8').on('data', chunk => { body += chunk; }).on('end', () => {
+          const change = JSON.parse(body);
+          assert.deepEqual(change, { selected:'url:https://example.test/cover.png', urls:['https://example.test/cover.png'], revision:0 });
+          coverPreference = { ...change, revision:1 };
+          res.end(JSON.stringify(coverPreference));
+        });
       }
       if (req.url === '/api/v1/imports' && req.method === 'POST') {
         assert.equal(req.headers['x-games-request'], '1');
@@ -155,6 +173,7 @@ esac
     assert.deepEqual(setupCalls, ['GET', 'POST', 'GET', 'GET']);
     assert.equal(logins, 4);
     assert.deepEqual(uploadStatuses, [401, 403, 201, 403]);
+    assert.deepEqual(coverOperations, ['PUT reader', 'GET reader', 'GET admin', 'GET reader']);
     assert.deepEqual((await readdir(temp)).sort(), ['accounts-id-removed', 'bin', 'container-removed', 'imports-id-removed', 'network-removed', 'out']);
     assert.deepEqual((await readdir(out)).sort(), ['image.tar.gz', 'web.json']);
     const archive = await readFile(join(out, 'image.tar.gz'));

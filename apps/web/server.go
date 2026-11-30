@@ -184,6 +184,10 @@ func applicationWithStores(dir string, imports *importStore, covers *coverStore)
 	mux.HandleFunc("GET /api/v1/library", func(w http.ResponseWriter, r *http.Request) {
 		// Older clients reject the entire catalog on an unknown platform.
 		includeNES := r.URL.Query().Get("include") == "nes"
+		var coverScan uint64
+		if covers != nil && includeNES {
+			coverScan = covers.beginCatalogScan()
+		}
 		games, err := imports.readCatalog(dir, includeNES)
 		if err != nil {
 			sendJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "library_unavailable"})
@@ -195,15 +199,21 @@ func applicationWithStores(dir string, imports *importStore, covers *coverStore)
 			return
 		}
 		if covers != nil && includeNES {
-			covers.setCatalog(games)
+			covers.publishCatalog(coverScan, games)
 			w.Header().Set("X-Games-Covers", "1")
+			w.Header().Set("X-Games-Cover-Preferences", "1")
 		}
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write(body)
 	})
 	if covers != nil {
+		preferences := &coverPreferenceStore{accounts: accounts, covers: covers}
+		preferences.routes(mux)
 		mux.HandleFunc("GET /api/v1/covers/{id}", func(w http.ResponseWriter, r *http.Request) {
 			covers.serve(w, r, accounts)
+		})
+		mux.HandleFunc("GET /api/v1/covers/{id}/options", func(w http.ResponseWriter, r *http.Request) {
+			covers.serveOptions(w, r, accounts)
 		})
 	}
 	mux.HandleFunc("GET /api/v1/version", func(w http.ResponseWriter, _ *http.Request) {
@@ -213,11 +223,12 @@ func applicationWithStores(dir string, imports *importStore, covers *coverStore)
 		sendJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 	})
 	for path, asset := range map[string][2]string{
-		"/{$}":         {"index.html", "text/html; charset=utf-8"},
-		"/app.js":      {"app.js", "text/javascript; charset=utf-8"},
-		"/upload.js":   {"upload.js", "text/javascript; charset=utf-8"},
-		"/styles.css":  {"styles.css", "text/css; charset=utf-8"},
-		"/favicon.svg": {"favicon.svg", "image/svg+xml"},
+		"/{$}":             {"index.html", "text/html; charset=utf-8"},
+		"/app.js":          {"app.js", "text/javascript; charset=utf-8"},
+		"/upload.js":       {"upload.js", "text/javascript; charset=utf-8"},
+		"/cover-picker.js": {"cover-picker.js", "text/javascript; charset=utf-8"},
+		"/styles.css":      {"styles.css", "text/css; charset=utf-8"},
+		"/favicon.svg":     {"favicon.svg", "image/svg+xml"},
 	} {
 		body, err := assets.ReadFile("static/" + asset[0])
 		if err != nil {
@@ -232,7 +243,7 @@ func applicationWithStores(dir string, imports *importStore, covers *coverStore)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
 		w.Header().Set("X-Content-Type-Options", "nosniff")
-		w.Header().Set("Content-Security-Policy", "default-src 'self'; img-src 'self' blob:; object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'")
+		w.Header().Set("Content-Security-Policy", "default-src 'self'; img-src 'self' blob: https:; object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'")
 		if !allowedHost(r.Host, configuredHost) {
 			http.Error(w, "Local Games access only", http.StatusForbidden)
 			return

@@ -49,23 +49,30 @@ func coverNames(g game) []string {
 	return names
 }
 
+type coverKey struct {
+	game   game
+	option string // empty only for the automatic cover
+}
+
 type coverResult struct {
-	game    game
+	key     coverKey
 	png     []byte
 	status  int
 	expires time.Time
 }
 
 type coverStore struct {
-	client   *http.Client
-	slots    chan struct{}
-	requests chan struct{}
-	mu       sync.Mutex
-	games    map[string]game
-	cache    map[game]*list.Element
-	lru      list.List
-	bytes    int
-	active   map[game]chan struct{}
+	client           *http.Client
+	slots            chan struct{}
+	requests         chan struct{}
+	mu               sync.Mutex
+	games            map[string]game
+	catalogSequence  uint64
+	catalogPublished uint64
+	cache            map[coverKey]*list.Element
+	lru              list.List
+	bytes            int
+	active           map[coverKey]chan struct{}
 }
 
 func newCoverStore() *coverStore {
@@ -73,58 +80,54 @@ func newCoverStore() *coverStore {
 		client:   &http.Client{Timeout: 3 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }},
 		slots:    make(chan struct{}, 4),
 		requests: make(chan struct{}, 32),
-		cache:    make(map[game]*list.Element),
-		active:   make(map[game]chan struct{}),
+		cache:    make(map[coverKey]*list.Element),
+		active:   make(map[coverKey]chan struct{}),
 	}
 }
 
-func (s *coverStore) setCatalog(games []game) {
+func (s *coverStore) beginCatalogScan() uint64 {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.catalogSequence++
+	return s.catalogSequence
+}
+
+func (s *coverStore) publishCatalog(generation uint64, games []game) {
 	snapshot := make(map[string]game, len(games))
 	for _, g := range games {
 		snapshot[g.ID] = g
 	}
 	s.mu.Lock()
-	s.games = snapshot
+	// Requests can finish out of order; only a newer successful scan can
+	// supersede a published snapshot used for artwork and quota reclamation.
+	if generation > s.catalogPublished {
+		s.catalogPublished = generation
+		s.games = snapshot
+	}
 	s.mu.Unlock()
 }
 
 func (s *coverStore) serve(w http.ResponseWriter, r *http.Request, accounts *accountStore) {
-	if r.Header.Get(sessionHeader) == "" {
-		apiFailure(w, 401, "authentication_required")
+	g, ok := s.coverRequestGame(w, r)
+	if !ok {
 		return
 	}
-	id := r.PathValue("id")
-	s.mu.Lock()
-	g, known := s.games[id]
-	s.mu.Unlock()
-	if !known {
+	option, valid := coverRequestOption(r.URL.RawQuery)
+	if !valid {
 		apiFailure(w, 404, "cover_not_found")
 		return
 	}
-	if r.Method == http.MethodHead {
-		w.Header().Set("Allow", "GET")
-		apiFailure(w, 405, "method_not_allowed")
+	if !s.beginCoverRequest(w) {
 		return
 	}
-	select {
-	case s.requests <- struct{}{}:
-		defer func() { <-s.requests }()
-	default:
-		apiFailure(w, 503, "cover_unavailable")
-		return
-	}
+	defer func() { <-s.requests }()
 	ctx, cancel := context.WithTimeout(r.Context(), 12*time.Second)
 	defer cancel()
-	result := s.get(ctx, g)
-	// An upstream request may outlive the signed-in session or catalog item.
-	if _, ok := accounts.resolve(r); !ok {
-		apiFailure(w, 401, "authentication_required")
+	result := s.get(ctx, g, option)
+	if !s.coverStillCurrent(w, r, accounts, g) {
 		return
 	}
-	s.mu.Lock()
-	current := s.games[id] == g
-	s.mu.Unlock()
-	if !current || result.status == 404 {
+	if result.status == 404 {
 		apiFailure(w, 404, "cover_not_found")
 		return
 	}
@@ -137,10 +140,60 @@ func (s *coverStore) serve(w http.ResponseWriter, r *http.Request, accounts *acc
 	_, _ = w.Write(result.png)
 }
 
-func (s *coverStore) get(ctx context.Context, g game) coverResult {
+// The routes also run behind authGate; covers require an explicit binding even
+// though the gate permits some legacy session-cookie-only reads.
+func (s *coverStore) coverRequestGame(w http.ResponseWriter, r *http.Request) (game, bool) {
+	if r.Header.Get(sessionHeader) == "" {
+		apiFailure(w, 401, "authentication_required")
+		return game{}, false
+	}
+	id := r.PathValue("id")
+	s.mu.Lock()
+	g, known := s.games[id]
+	s.mu.Unlock()
+	if !known {
+		apiFailure(w, 404, "cover_not_found")
+		return game{}, false
+	}
+	if r.Method == http.MethodHead {
+		w.Header().Set("Allow", "GET")
+		apiFailure(w, 405, "method_not_allowed")
+		return game{}, false
+	}
+	return g, true
+}
+
+func (s *coverStore) beginCoverRequest(w http.ResponseWriter) bool {
+	select {
+	case s.requests <- struct{}{}:
+		return true
+	default:
+		apiFailure(w, 503, "cover_unavailable")
+		return false
+	}
+}
+
+func (s *coverStore) coverStillCurrent(w http.ResponseWriter, r *http.Request, accounts *accountStore, g game) bool {
+	// An upstream request may outlive the signed-in session or catalog item.
+	if _, ok := accounts.resolve(r); !ok {
+		apiFailure(w, 401, "authentication_required")
+		return false
+	}
+	s.mu.Lock()
+	latest, known := s.games[g.ID]
+	s.mu.Unlock()
+	if !known || latest != g {
+		apiFailure(w, 404, "cover_not_found")
+		return false
+	}
+	return true
+}
+
+func (s *coverStore) get(ctx context.Context, g game, option string) coverResult {
+	key := coverKey{game: g, option: option}
 	for ctx.Err() == nil {
 		s.mu.Lock()
-		if entry := s.cache[g]; entry != nil {
+		if entry := s.cache[key]; entry != nil {
 			result := entry.Value.(coverResult)
 			if time.Now().Before(result.expires) {
 				s.lru.MoveToFront(entry)
@@ -149,10 +202,10 @@ func (s *coverStore) get(ctx context.Context, g game) coverResult {
 			}
 			s.evict(entry)
 		}
-		done, pending := s.active[g]
+		done, pending := s.active[key]
 		if !pending {
 			done = make(chan struct{})
-			s.active[g] = done
+			s.active[key] = done
 		}
 		s.mu.Unlock()
 		if pending {
@@ -163,24 +216,24 @@ func (s *coverStore) get(ctx context.Context, g game) coverResult {
 			continue
 		}
 
-		result := coverResult{game: g, status: 503}
+		result := coverResult{key: key, status: 503}
 		select {
 		case s.slots <- struct{}{}:
 			fetchCtx, cancel := context.WithTimeout(ctx, 8*time.Second)
-			result = s.download(fetchCtx, g)
+			result = s.download(fetchCtx, key)
 			cancel()
 			<-s.slots
 		case <-ctx.Done():
 		}
 		s.mu.Lock()
 		if ctx.Err() == nil && !result.expires.IsZero() {
-			s.cache[g] = s.lru.PushFront(result)
+			s.cache[key] = s.lru.PushFront(result)
 			s.bytes += len(result.png)
 			for s.bytes > maxCoverCacheBytes || s.lru.Len() > maxGames {
 				s.evict(s.lru.Back())
 			}
 		}
-		delete(s.active, g)
+		delete(s.active, key)
 		close(done)
 		s.mu.Unlock()
 		return result
@@ -192,18 +245,27 @@ func (s *coverStore) get(ctx context.Context, g game) coverResult {
 func (s *coverStore) evict(entry *list.Element) {
 	result := entry.Value.(coverResult)
 	s.bytes -= len(result.png)
-	delete(s.cache, result.game)
+	delete(s.cache, result.key)
 	s.lru.Remove(entry)
 }
 
-func (s *coverStore) download(ctx context.Context, g game) coverResult {
-	result := coverResult{game: g, status: 404, expires: time.Now().Add(6 * time.Hour)}
+func (s *coverStore) download(ctx context.Context, key coverKey) coverResult {
+	result := coverResult{key: key, status: 404, expires: time.Now().Add(6 * time.Hour)}
+	g := key.game
 	system, supported := coverSystems[g.Platform]
 	if !supported {
 		return result
 	}
 	base := "https://raw.githubusercontent.com/libretro-thumbnails/" + system + "/master/Named_Boxarts/"
-	for _, title := range coverNames(g) {
+	var names []string
+	if key.option == "" {
+		names = coverNames(g)
+	} else if region, ok := coverRegionFor(key.option); ok {
+		if title := coverSuggestionBase(g); title != "" {
+			names = []string{title + " (" + region.Label + ")"}
+		}
+	}
+	for _, title := range names {
 		data, status := s.fetchPNG(ctx, base, title+".png", true)
 		switch status {
 		case 200:
@@ -212,7 +274,12 @@ func (s *coverStore) download(ctx context.Context, g game) coverResult {
 		case 404:
 			continue
 		default:
-			result.status, result.expires = 503, time.Now().Add(time.Minute)
+			result.status = 503
+			if key.option == "" {
+				result.expires = time.Now().Add(time.Minute)
+			} else {
+				result.expires = time.Time{}
+			}
 			return result
 		}
 	}

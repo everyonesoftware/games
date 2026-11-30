@@ -106,7 +106,7 @@ file_status=$("${request[@]}" --output /dev/null --write-out '%{http_code}' "$ba
 expect "game file HTTP status" "$file_status" 404
 index=$("${request[@]}" --fail "$base/")
 [[ $index == *'<title>Games</title>'* ]] || { printf 'Missing Games page title.\n' >&2; exit 1; }
-for asset in app.js upload.js styles.css favicon.svg; do
+for asset in app.js upload.js cover-picker.js styles.css favicon.svg; do
   body=$("${request[@]}" --fail "$base/$asset")
   [[ -n $body ]] || { printf 'Empty asset: %s\n' "$asset" >&2; exit 1; }
 done
@@ -128,6 +128,14 @@ receipt=$("${request[@]}" --fail "${reader[@]}" "${upload[@]}" "$base/api/v1/imp
 [[ $receipt == *'"title":"Upload Smoke","platform":"nes"'* && $receipt == *'"skipped":0}' ]] || { printf 'Missing upload receipt\n' >&2; exit 1; }
 uploaded=$("${request[@]}" --fail "${reader[@]}" "$base/api/v1/library?include=nes")
 [[ $uploaded == *'"title":"Upload Smoke","platform":"nes"'* && $uploaded == *'"title":"Smoke Test","platform":"snes"'* ]] || { printf 'Missing uploaded or original library record\n' >&2; exit 1; }
+cover_path="$base/api/v1/cover-preferences/${id%% *}"
+cover_change='{"selected":"url:https://example.test/cover.png","urls":["https://example.test/cover.png"],"revision":0}'
+cover_saved=$("${request[@]}" --fail "${reader[@]}" "${mutation[@]}" "${json[@]}" \
+  --request PUT --data "$cover_change" "$cover_path")
+[[ $cover_saved == *'"selected":"url:https://example.test/cover.png"'* && $cover_saved == *'"revision":1'* ]] || { printf 'Missing saved cover preference\n' >&2; exit 1; }
+expect 'Personal cover readback' "$("${request[@]}" --fail "${reader[@]}" "$cover_path")" "$cover_saved"
+admin_cover=$("${request[@]}" --fail "${admin[@]}" "$cover_path")
+[[ $admin_cover == *'"selected":"automatic"'* && $admin_cover != *'example.test'* ]] || { printf 'Cover preference leaked to another account\n' >&2; exit 1; }
 expect 'Legacy catalog after NES upload' "$("${request[@]}" --fail "${reader[@]}" "$base/api/v1/library")" "$catalog"
 grant false
 docker container rm -f "$container" >/dev/null
@@ -139,5 +147,6 @@ admin_session=$(login admin "$admin_password")
 reader_session=$(login reader "$reader_password")
 reader=(--cookie "$temp/reader.cookies" -H "X-Games-Session: $reader_session")
 expect 'Catalog after container recreation' "$("${request[@]}" --fail "${reader[@]}" "$base/api/v1/library?include=nes")" "$uploaded"
+expect 'Personal cover survives container recreation' "$("${request[@]}" --fail "${reader[@]}" "$cover_path")" "$cover_saved"
 expect 'Upload after revoking permission and recreating' "$(upload_status)" 403
 printf 'Games image smoke passed: %s\n' "$image"

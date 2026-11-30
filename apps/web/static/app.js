@@ -1,4 +1,5 @@
 import { setupUpload } from './upload.js';
+import { catalogCoverPreferences, loadCoverImage, preferenceOrder, setupCoverPicker } from './cover-picker.js';
 
 const $ = (id) => document.getElementById(id);
 const platforms = new Map([['nes', 'NES'], ['snes', 'SNES'], ['psx', 'PlayStation'], ['gba', 'Game Boy Advance']]);
@@ -6,7 +7,11 @@ const maxCatalogBytes = 1 << 20;
 const maxGames = 2000;
 let games = null;
 let coversEnabled = false;
+let coverPreferencesEnabled = false;
+let coverPreferences = new Map();
+let coverSnapshotRevision = 0;
 let cancelCoverRender;
+let refreshCoverThumbnail;
 let libraryGeneration = 0;
 let session;
 const sessionChanges = new BroadcastChannel('games-session-changes');
@@ -30,9 +35,18 @@ const loginNotice = banner('login-notice', () => $($('setup-form').hidden ? 'log
 const libraryNotice = banner('library-notice', () => $('refresh').disabled ? $('library-title') : $('refresh'));
 const versionNotice = banner('update-status', () => $('check').disabled ? $('settings-title') : $('check'));
 const accountNotice = banner('account-notice', () => $('accounts-title'));
+const coverPicker = setupCoverPicker({$, privateRequest, readJSON, workspaceSession, activeSession,
+  publish: (context, id, record) => {
+    if (!activeSession(context)) return;
+    const previous = coverPreferences.get(id);
+    if ((previous ? preferenceOrder(previous) : coverSnapshotRevision) > preferenceOrder(record)) return;
+    coverPreferences.set(id, record);
+    if ((previous?.selected ?? 'automatic') !== record.selected) refreshCoverThumbnail?.(id);
+  }, notify: libraryNotice,
+});
 
-function request(path, {method = 'GET', body, context, sessionId = context?.id, cancel} = {}) {
-  const signal = AbortSignal.any([AbortSignal.timeout(8000), context?.controller.signal, cancel].filter(Boolean));
+function request(path, {method = 'GET', body, context, sessionId = context?.id, cancel, timeout = 8000} = {}) {
+  const signal = AbortSignal.any([AbortSignal.timeout(timeout), context?.controller.signal, cancel].filter(Boolean));
   const headers = method === 'GET' ? {} : {'X-Games-Request': '1'};
   if (sessionId) headers['X-Games-Session'] = sessionId;
   if (body !== undefined) headers['Content-Type'] = 'application/json';
@@ -115,47 +129,48 @@ function validateCatalog(data) {
 
 function observeCovers(context) {
   const controller = new AbortController();
-  const cancel = controller.signal;
-  const paths = new WeakMap();
+  const slots = new Map();
+  const byIcon = new WeakMap();
   const ready = [];
   let active = 0;
-  async function load(icon) {
+  async function load({slot, request}) {
+    const {id, icon} = slot;
+    const signal = AbortSignal.any([controller.signal, request.signal, context.controller.signal]);
     try {
-      const response = await privateRequest(context, paths.get(icon), {cancel});
-      if (!response.ok || response.headers.get('Content-Type') !== 'image/png') return;
-      const blob = await response.blob();
-      if (cancel.aborted || !activeSession(context)) return;
-      const image = new Image();
-      image.alt = '';
-      const url = URL.createObjectURL(blob);
-      try {
-        image.src = url;
-        await image.decode();
-        if (!cancel.aborted && activeSession(context)) {
-          icon.append(image);
-          icon.classList.add('has-cover');
-        }
-      } finally {
-        URL.revokeObjectURL(url);
+      if (signal.aborted || !activeSession(context)) return;
+      const selected = coverPreferences.get(id)?.selected ?? 'automatic';
+      const fetchImage = choice => loadCoverImage({context, request: privateRequest, id, selected: choice, signal});
+      let image = selected === 'automatic' && !coversEnabled ? undefined : await fetchImage(selected);
+      if (!image && selected !== 'automatic' && coversEnabled && !signal.aborted && activeSession(context)) image = await fetchImage('automatic');
+      if (image && !signal.aborted && activeSession(context)) {
+        icon.append(image);
+        icon.classList.add('has-cover');
       }
-    } catch {
-      // Artwork does not affect the ability to browse the library.
     } finally {
       active--;
       pump();
     }
   }
   function pump() {
-    while (!cancel.aborted && active < 4 && ready.length) {
+    while (!controller.signal.aborted && active < 4 && ready.length) {
+      const entry = ready.shift();
+      if (entry.request.signal.aborted) continue;
       active++;
-      void load(ready.shift());
+      void load(entry);
     }
+  }
+  function enqueue(slot) {
+    slot.request?.abort();
+    slot.request = new AbortController();
+    slot.icon.querySelector('img')?.remove();
+    slot.icon.classList.remove('has-cover');
+    ready.push({slot, request: slot.request});
   }
   const observer = new IntersectionObserver((entries) => {
     for (const {target, isIntersecting} of entries) {
-      if (!isIntersecting) continue;
+      if (!isIntersecting || controller.signal.aborted) continue;
       observer.unobserve(target);
-      ready.push(target);
+      enqueue(byIcon.get(target));
     }
     pump();
   }, {rootMargin: '160px'});
@@ -164,8 +179,16 @@ function observeCovers(context) {
     observer.disconnect();
     ready.length = 0;
   };
+  refreshCoverThumbnail = id => {
+    const slot = slots.get(id);
+    if (!slot?.request) return;
+    enqueue(slot);
+    pump();
+  };
   return (icon, id) => {
-    paths.set(icon, `/api/v1/covers/${encodeURIComponent(id)}`);
+    const slot = {icon, id};
+    slots.set(id, slot);
+    byIcon.set(icon, slot);
     icon.classList.add('cover-slot');
     observer.observe(icon);
   };
@@ -174,6 +197,7 @@ function observeCovers(context) {
 function renderGames() {
   cancelCoverRender?.();
   cancelCoverRender = undefined;
+  refreshCoverThumbnail = undefined;
   const list = $('games');
   list.replaceChildren();
   list.hidden = true;
@@ -189,20 +213,31 @@ function renderGames() {
   if (!count) return;
   list.hidden = false;
   const rows = document.createDocumentFragment();
-  const observeCover = coversEnabled && session ? observeCovers(session) : null;
+  const observeCover = (coversEnabled || coverPreferencesEnabled) && session ? observeCovers(session) : null;
   for (const game of filtered) {
     const row = document.createElement('li');
     const icon = document.createElement('span');
     icon.className = `game-icon ${game.platform}`;
     icon.setAttribute('aria-hidden', 'true');
     icon.textContent = {nes: '8', snes: '16', psx: 'CD', gba: '32'}[game.platform];
-    if (observeCover && /^(?:upload-)?[a-f0-9]{64}$/.test(game.id)) observeCover(icon, game.id);
+    const validCoverId = /^(?:upload-)?[a-f0-9]{64}$/.test(game.id);
+    if (observeCover && validCoverId) observeCover(icon, game.id);
     const title = document.createElement('strong');
     title.textContent = game.title;
     const badge = document.createElement('span');
     badge.className = 'badge';
     badge.textContent = platforms.get(game.platform);
     row.append(icon, title, badge);
+    if (coverPreferencesEnabled && validCoverId) {
+      row.classList.add('game-with-cover-picker');
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.className = 'change-cover';
+      button.textContent = 'Change cover art';
+      button.setAttribute('aria-label', `Change cover art for ${game.title}`);
+      button.addEventListener('click', () => coverPicker.open(game, badge.textContent, button));
+      row.append(button);
+    }
     rows.append(row);
   }
   list.append(rows);
@@ -223,7 +258,34 @@ async function loadLibrary() {
     const response = await privateRequest(context, '/api/v1/library?include=nes');
     const items = validateCatalog(await readJSON(response, maxCatalogBytes));
     if (generation !== libraryGeneration || !activeSession(context)) return;
+    const supportsPreferences = response.headers.get('X-Games-Cover-Preferences') === '1';
+    let preferences;
+    if (supportsPreferences) {
+      try {
+        const snapshot = await privateRequest(context, '/api/v1/cover-preferences');
+        preferences = catalogCoverPreferences(snapshot, await readJSON(snapshot, 8 << 20));
+      } catch {
+        // A failed batch read does not hide the library or prevent exact reads.
+        // Keep the last confirmed choices for this account, if available.
+      }
+    }
+    if (generation !== libraryGeneration || !activeSession(context)) return;
     coversEnabled = response.headers.get('X-Games-Covers') === '1';
+    coverPreferencesEnabled = supportsPreferences;
+    if (!supportsPreferences) {
+      coverPreferences.clear();
+      coverSnapshotRevision = 0;
+    } else if (preferences && preferences.revision >= coverSnapshotRevision) {
+      const {records, revision} = preferences;
+      for (const [id, current] of coverPreferences) {
+        const incoming = records.get(id);
+        if (preferenceOrder(current) > (incoming ? preferenceOrder(incoming) : revision)) records.set(id, current);
+      }
+      // Keep the watermark even for titles not in this catalog. A missing
+      // record says it was absent from this account's entire snapshot.
+      coverPreferences = records;
+      coverSnapshotRevision = revision;
+    }
     games = items;
     renderGames();
     $('search').disabled = $('platform').disabled = false;
@@ -389,6 +451,10 @@ function clearSession(moveFocus = false) {
   clearTimeout(previous?.expiryTimer);
   previous?.controller.abort();
   libraryGeneration++;
+  coverPicker.close(false);
+  coversEnabled = coverPreferencesEnabled = false;
+  coverPreferences.clear();
+  coverSnapshotRevision = 0;
   games = null;
   renderGames();
   $('search').value = $('platform').value = '';
@@ -423,6 +489,7 @@ function revalidateWorkspace(context, restart = false) {
   if (!restart && previous && !previous.done && !previous.suspended) return previous.result;
   const shell = $('private-shell');
   const focus = previous && !previous.done ? previous.focus : document.activeElement;
+  coverPicker.suspend();
   shell.hidden = true;
   const check = {focus, done: false};
   context.validation = check;
@@ -434,6 +501,7 @@ function revalidateWorkspace(context, restart = false) {
       verifySession(context, data);
       if (context.ready && !document.hidden && !check.suspended) {
         shell.hidden = false;
+        if (!$('library').hidden) coverPicker.resume(context);
         if (document.activeElement === document.body && shell.contains(focus)) focus.focus({preventScroll: true});
       }
       return true;
@@ -471,6 +539,7 @@ function navigate(moveFocus = false) {
   const screens = ['library', 'add-games', 'settings'];
   const hash = location.hash.slice(1);
   const destination = screens.includes(hash) ? hash : 'library';
+  if (destination !== 'library') coverPicker.suspend();
   for (const id of screens) {
     $(id).hidden = id !== destination;
     const link = document.querySelector(`a[href="#${id}"]`);
@@ -480,6 +549,7 @@ function navigate(moveFocus = false) {
   if (destination === 'add-games') void upload.load(session);
   if (destination === 'settings' && session.account.admin) void manageAccounts();
   if (moveFocus) $(`${destination}-title`).focus();
+  if (destination === 'library' && workspaceSession()) coverPicker.resume(session);
 }
 
 $('search').addEventListener('input', renderGames);
@@ -489,6 +559,7 @@ $('check').addEventListener('click', () => loadVersion(true));
 window.addEventListener('hashchange', () => navigate(true));
 const checkForeground = () => { if (!document.hidden && session) void revalidateWorkspace(session); };
 const suspendWorkspace = () => {
+  coverPicker.suspend();
   $('private-shell').hidden = true;
   if (session?.validation) session.validation.suspended = true;
 };

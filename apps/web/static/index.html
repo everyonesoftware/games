@@ -120,6 +120,40 @@
         </div>
       </section>
     </main>
+    <dialog id="cover-picker" aria-labelledby="cover-picker-title" aria-describedby="cover-picker-game">
+      <div class="cover-dialog">
+        <header class="cover-header">
+          <div><p class="eyebrow">LIBRARY / GAME ARTWORK</p><h2 id="cover-picker-title" tabindex="-1" autofocus>Change cover art</h2><p id="cover-picker-game"></p></div>
+          <button id="cover-close" type="button" aria-label="Close cover picker">×</button>
+        </header>
+        <div class="cover-body" id="cover-body">
+          <section class="cover-current" aria-labelledby="cover-current-title">
+            <h3 id="cover-current-title">Current cover</h3>
+            <figure><div id="cover-current-art" class="cover-art"></div><figcaption id="cover-current-label"></figcaption></figure>
+            <p id="cover-current-mode"></p>
+          </section>
+          <section class="cover-options" aria-labelledby="cover-options-title">
+            <h3 id="cover-options-title">Cover options <span id="cover-option-count" aria-hidden="true"></span></h3>
+            <p>Suggestions are matched by title and platform. You can also add your own image.</p>
+            <p id="cover-options-status" role="status"></p>
+            <fieldset id="cover-choices">
+              <legend class="cover-sr">Cover options for this game</legend>
+              <div id="cover-tiles" class="cover-tiles"></div>
+            </fieldset>
+            <form id="cover-url-form" class="cover-url-form" novalidate>
+              <label for="cover-image-url">Custom image URL</label>
+              <div class="cover-url-row"><input id="cover-image-url" type="url" placeholder="https://example.com/cover.jpg" maxlength="2048" autocomplete="off" spellcheck="false" aria-describedby="cover-url-help cover-url-status"><button id="cover-add-image" type="submit">Add image</button></div>
+              <p id="cover-url-help">Paste a direct HTTPS image link. Images load in your browser. Adding one won’t replace your current cover.</p>
+              <p id="cover-url-status" role="status"></p>
+            </form>
+          </section>
+        </div>
+        <footer class="cover-footer">
+          <div><p id="cover-draft-label" role="status"></p><p id="cover-save-status" role="status"></p></div>
+          <div class="cover-actions"><button id="cover-check-again" type="button" hidden>Check again</button><button id="cover-cancel" type="button">Cancel</button><button id="cover-save" type="button" class="primary" disabled>Save cover</button></div>
+        </footer>
+      </div>
+    </dialog>
   </div>
 </body>
 </html>
