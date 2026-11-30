@@ -34,7 +34,8 @@ test('staging reloads the saved image before smoke, retries a reset, and records
   const sessions = new Map();
   const coverOperations = [];
   let coverPreference;
-  let server;
+  let server, restartedServer;
+  let restarted = false;
   try {
     const id = createHash('sha256').update('Smoke_Test.SFC').digest('hex');
     const uploaded = { id: 'fixture-upload', title: 'Upload Smoke', platform: 'nes' };
@@ -48,7 +49,7 @@ test('staging reloads the saved image before smoke, retries a reset, and records
       '/favicon.svg': '<svg/>',
       '/api/v1/version': JSON.stringify({ version }),
     };
-    server = createServer((req, res) => {
+    const handle = (req, res) => {
       if (req.url === '/healthz') {
         if (++healthRequests === 1) return req.socket.resetAndDestroy();
         return res.end('{"status":"ok"}');
@@ -123,8 +124,13 @@ test('staging reloads the saved image before smoke, retries a reset, and records
       }
       if (Object.hasOwn(responses, req.url)) return res.end(responses[req.url]);
       res.writeHead(404).end();
+    };
+    server = createServer((req, res) => restarted ? res.writeHead(503).end() : handle(req, res)).listen(0, '127.0.0.1');
+    restartedServer = createServer((req, res) => {
+      restarted = true;
+      handle(req, res);
     }).listen(0, '127.0.0.1');
-    await once(server, 'listening');
+    await Promise.all([once(server, 'listening'), once(restartedServer, 'listening')]);
     await mkdir(join(temp, 'bin'));
     await writeFile(join(temp, 'bin/docker'), `#!/usr/bin/env bash
 set -eu
@@ -149,7 +155,10 @@ case "$1 $2" in
   'volume rm') [[ "$3" == imports-id || "$3" == accounts-id ]]; touch "$TMPDIR/$3-removed" ;;
   'container rm') touch "$TMPDIR/container-removed" ;;
   'container exec'|'container logs') ;;
-  'container port') printf '127.0.0.1:%s\\n' "$TEST_PORT" ;;
+  'container port')
+    port=$TEST_PORT
+    if [[ -f $TMPDIR/container-removed ]]; then port=$TEST_RESTART_PORT; fi
+    printf '127.0.0.1:%s\\n' "$port" ;;
   'container run')
     [[ $(<"$state") == loaded && "\${!#}" == "$EXPECTED_IMAGE" ]]
     [[ "$*" == *'--env GAMES_UPLOAD_DIR=/uploads'* ]]
@@ -162,7 +171,8 @@ esac
     const child = spawn('bash', ['apps/web/stage-image.sh', version, sha, out], {
       cwd: root, env: { ...process.env, PATH: `${join(temp, 'bin')}:${process.env.PATH}`, TMPDIR: temp,
         EXPECTED_IMAGE: image, EXPECTED_VERSION: version, EXPECTED_SHA: sha,
-        TEST_PORT: String(server.address().port), EXPECTED_IMAGE_METADATA: `https://github.com/everyonesoftware/games ${sha} ${version}` },
+        TEST_PORT: String(server.address().port), TEST_RESTART_PORT: String(restartedServer.address().port),
+        EXPECTED_IMAGE_METADATA: `https://github.com/everyonesoftware/games ${sha} ${version}` },
       stdio: ['ignore', 'ignore', 'pipe'],
     });
     let stderr = '';
@@ -184,6 +194,7 @@ esac
     });
   } finally {
     server?.close();
+    restartedServer?.close();
     await rm(temp, { recursive: true, force: true });
   }
 });
