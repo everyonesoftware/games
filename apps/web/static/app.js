@@ -5,6 +5,8 @@ const platforms = new Map([['nes', 'NES'], ['snes', 'SNES'], ['psx', 'PlayStatio
 const maxCatalogBytes = 1 << 20;
 const maxGames = 2000;
 let games = null;
+let coversEnabled = false;
+let cancelCoverRender;
 let libraryGeneration = 0;
 let session;
 const sessionChanges = new BroadcastChannel('games-session-changes');
@@ -29,9 +31,8 @@ const libraryNotice = banner('library-notice', () => $('refresh').disabled ? $('
 const versionNotice = banner('update-status', () => $('check').disabled ? $('settings-title') : $('check'));
 const accountNotice = banner('account-notice', () => $('accounts-title'));
 
-function request(path, {method = 'GET', body, context, sessionId = context?.id} = {}) {
-  const timeout = AbortSignal.timeout(8000);
-  const signal = context ? AbortSignal.any([timeout, context.controller.signal]) : timeout;
+function request(path, {method = 'GET', body, context, sessionId = context?.id, cancel} = {}) {
+  const signal = AbortSignal.any([AbortSignal.timeout(8000), context?.controller.signal, cancel].filter(Boolean));
   const headers = method === 'GET' ? {} : {'X-Games-Request': '1'};
   if (sessionId) headers['X-Games-Session'] = sessionId;
   if (body !== undefined) headers['Content-Type'] = 'application/json';
@@ -112,7 +113,67 @@ function validateCatalog(data) {
   return data.games;
 }
 
+function observeCovers(context) {
+  const controller = new AbortController();
+  const cancel = controller.signal;
+  const paths = new WeakMap();
+  const ready = [];
+  let active = 0;
+  async function load(icon) {
+    try {
+      const response = await privateRequest(context, paths.get(icon), {cancel});
+      if (!response.ok || response.headers.get('Content-Type') !== 'image/png') return;
+      const blob = await response.blob();
+      if (cancel.aborted || !activeSession(context)) return;
+      const image = new Image();
+      image.alt = '';
+      const url = URL.createObjectURL(blob);
+      try {
+        image.src = url;
+        await image.decode();
+        if (!cancel.aborted && activeSession(context)) {
+          icon.append(image);
+          icon.classList.add('has-cover');
+        }
+      } finally {
+        URL.revokeObjectURL(url);
+      }
+    } catch {
+      // Artwork does not affect the ability to browse the library.
+    } finally {
+      active--;
+      pump();
+    }
+  }
+  function pump() {
+    while (!cancel.aborted && active < 4 && ready.length) {
+      active++;
+      void load(ready.shift());
+    }
+  }
+  const observer = new IntersectionObserver((entries) => {
+    for (const {target, isIntersecting} of entries) {
+      if (!isIntersecting) continue;
+      observer.unobserve(target);
+      ready.push(target);
+    }
+    pump();
+  }, {rootMargin: '160px'});
+  cancelCoverRender = () => {
+    controller.abort();
+    observer.disconnect();
+    ready.length = 0;
+  };
+  return (icon, id) => {
+    paths.set(icon, `/api/v1/covers/${encodeURIComponent(id)}`);
+    icon.classList.add('cover-slot');
+    observer.observe(icon);
+  };
+}
+
 function renderGames() {
+  cancelCoverRender?.();
+  cancelCoverRender = undefined;
   const list = $('games');
   list.replaceChildren();
   list.hidden = true;
@@ -128,12 +189,14 @@ function renderGames() {
   if (!count) return;
   list.hidden = false;
   const rows = document.createDocumentFragment();
+  const observeCover = coversEnabled && session ? observeCovers(session) : null;
   for (const game of filtered) {
     const row = document.createElement('li');
     const icon = document.createElement('span');
     icon.className = `game-icon ${game.platform}`;
     icon.setAttribute('aria-hidden', 'true');
     icon.textContent = {nes: '8', snes: '16', psx: 'CD', gba: '32'}[game.platform];
+    if (observeCover && /^(?:upload-)?[a-f0-9]{64}$/.test(game.id)) observeCover(icon, game.id);
     const title = document.createElement('strong');
     title.textContent = game.title;
     const badge = document.createElement('span');
@@ -157,8 +220,10 @@ async function loadLibrary() {
   games = null;
   renderGames();
   try {
-    const items = validateCatalog(await getJSON(context, '/api/v1/library?include=nes', maxCatalogBytes));
-    if (generation !== libraryGeneration) return;
+    const response = await privateRequest(context, '/api/v1/library?include=nes');
+    const items = validateCatalog(await readJSON(response, maxCatalogBytes));
+    if (generation !== libraryGeneration || !activeSession(context)) return;
+    coversEnabled = response.headers.get('X-Games-Covers') === '1';
     games = items;
     renderGames();
     $('search').disabled = $('platform').disabled = false;

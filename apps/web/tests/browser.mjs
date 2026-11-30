@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { randomBytes } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { mkdtemp, mkdir, rename, rm, symlink, writeFile } from 'node:fs/promises';
 import { createServer as createHTTPServer, get } from 'node:http';
 import { createServer } from 'node:net';
@@ -34,7 +34,7 @@ try {
   await new Promise((done, reject) => listener.close((error) => error ? reject(error) : done()));
   const base = `http://127.0.0.1:${port}`;
   server = spawn(resolve(executable), ['-listen', `127.0.0.1:${port}`, '-library', library], {
-    stdio: 'inherit', env: { ...process.env, GAMES_UPLOAD_DIR: imports, GAMES_AUTH_DIR: accounts, GAMES_ALLOWED_HOST: '' },
+    stdio: 'inherit', env: { ...process.env, GAMES_UPLOAD_DIR: imports, GAMES_AUTH_DIR: accounts, GAMES_ALLOWED_HOST: '', GAMES_DISABLE_COVERS: '1' },
   });
   let spawnError;
   server.on('error', (error) => { spawnError = error; });
@@ -248,6 +248,22 @@ try {
   await page.getByText('Your library is empty.', { exact: false }).waitFor();
   assert.equal(await page.getByRole('listitem').count(), 0);
 
+  await page.route('**/api/v1/library?include=nes', async (route) => {
+    const response = await route.fetch();
+    await route.fulfill({ response, headers: { ...response.headers(), 'X-Games-Covers': '1' } });
+  });
+  const coverFixtureID = createHash('sha256').update('A_Lantern.SFC').digest('hex');
+  const missingCoverID = createHash('sha256').update('B Lantern.chd').digest('hex');
+  const missingCoverResponse = page.waitForResponse((response) => response.url().endsWith(`/covers/${missingCoverID}`));
+  const coverSession = (await bindingHeaders(page))['X-Games-Session'];
+  const coverPNG = await page.evaluate(() => document.createElement('canvas').toDataURL('image/png').split(',')[1]);
+  const coverBindings = [];
+  await page.route('**/api/v1/covers/*', async (route) => {
+    coverBindings.push(route.request().headers()['x-games-session']);
+    if (!route.request().url().endsWith(`/${coverFixtureID}`)) return route.fulfill({ status: 404 });
+    await route.fulfill({ contentType: 'image/png', body: Buffer.from(coverPNG, 'base64') });
+  });
+
   for (const name of ['A_Lantern.SFC', 'B Lantern.chd', 'C & Clover.gba', '<em>Not markup<em>.gba', 'B Lantern.bin']) {
     await writeFile(join(library, name), 'not ROM bytes');
   }
@@ -256,6 +272,18 @@ try {
   await page.getByText('4 games', { exact: true }).waitFor();
   assert.deepEqual(await page.getByRole('listitem').locator('strong').allTextContents(), ['<em>Not markup<em>', 'A Lantern', 'B Lantern', 'C & Clover']);
   assert.equal(await page.locator('#games em').count(), 0);
+  const covered = page.getByRole('listitem').filter({ hasText: 'A Lantern' });
+  const missing = page.getByRole('listitem').filter({ hasText: 'B Lantern' });
+  await covered.locator('img').waitFor({ state: 'visible', timeout: 3000 });
+  assert.equal(await covered.locator('img').evaluate(async (img) => { await img.decode(); return img.alt; }), '');
+  assert(coverBindings.length && coverBindings.every(binding => binding === coverSession), 'every cover request is bound to the initiating workspace session');
+  assert.equal((await missingCoverResponse).status(), 404);
+  await missing.locator('.game-icon').waitFor({ state: 'visible' });
+  await missing.locator('img').waitFor({ state: 'detached' });
+  assert.equal(await missing.getByText('B Lantern', { exact: true }).count(), 1);
+  await page.unroute('**/api/v1/library?include=nes');
+  await page.unroute('**/api/v1/covers/*');
+  console.log('Chromium PASS: the matching cover decodes next to its title and missing art retains the platform icon.');
   const games = await page.request.get(`${base}/api/v1/library`).then((response) => response.json());
   assert.equal(games.games.length, 4);
   assert(games.games.every((game) => Object.keys(game).sort().join(',') === 'id,platform,title'));

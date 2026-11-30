@@ -14,6 +14,7 @@ LABEL org.opencontainers.image.title="Games Server" \
       org.opencontainers.image.revision="${GAMES_SOURCE_SHA}" \
       org.opencontainers.image.version="${GAMES_VERSION}"
 COPY --from=build /out/games /games
+COPY --from=build /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
 COPY --from=build --chown=65532:65532 --chmod=0700 /out/uploads/ /uploads/
 COPY --from=build --chown=65532:65532 --chmod=0700 /out/imports/ /imports/
 COPY --from=build --chown=65532:65532 --chmod=0700 /out/accounts/ /accounts/

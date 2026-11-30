@@ -7,6 +7,7 @@ services:
       GAMES_ALLOWED_HOST: "${GAMES_ALLOWED_HOST:-}"
       GAMES_ALLOW_REMOTE_SETUP: "${GAMES_ALLOW_REMOTE_SETUP:-}"
       GAMES_AUTH_DIR: /accounts
+      GAMES_DISABLE_COVERS: "${GAMES_DISABLE_COVERS:-}"
     ports:
       - "127.0.0.1:${GAMES_PORT:-8080}:8080"
     volumes:

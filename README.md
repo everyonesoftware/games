@@ -27,6 +27,8 @@ For standalone Go server setup, see [the first administrator instructions](apps/
 
 Sign in with an account that has upload permission, open **Add games**, choose or drop files, review the batch, and select **Upload**. Imported games appear in the shared library. See [enable bulk upload](apps/web/README.md#enable-bulk-upload) for the storage setup and supported files.
 
+The web library automatically shows matching cover art for existing and newly uploaded games. The server sends platform and title lookups to Libretro's public artwork repositories on GitHub; it does not send game files or account details. Covers are cached in server memory. If a game cannot be matched, the platform icon stays visible. Set `GAMES_DISABLE_COVERS=1` in the server environment to disable lookups.
+
 ## Validate
 
 ```sh

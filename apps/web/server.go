@@ -134,6 +134,14 @@ func application(dir string) http.Handler {
 }
 
 func applicationWithImportStore(dir string, imports *importStore) http.Handler {
+	var covers *coverStore
+	if os.Getenv("GAMES_DISABLE_COVERS") != "1" {
+		covers = newCoverStore()
+	}
+	return applicationWithStores(dir, imports, covers)
+}
+
+func applicationWithStores(dir string, imports *importStore, covers *coverStore) http.Handler {
 	configuredHost := strings.TrimSpace(os.Getenv("GAMES_ALLOWED_HOST"))
 	allowSetup := configuredHost == "" || os.Getenv("GAMES_ALLOW_REMOTE_SETUP") == "1"
 	accounts, err := openAccountStore(strings.TrimSpace(os.Getenv("GAMES_AUTH_DIR")), dir, imports.dir)
@@ -175,7 +183,8 @@ func applicationWithImportStore(dir string, imports *importStore) http.Handler {
 	})
 	mux.HandleFunc("GET /api/v1/library", func(w http.ResponseWriter, r *http.Request) {
 		// Older clients reject the entire catalog on an unknown platform.
-		games, err := imports.readCatalog(dir, r.URL.Query().Get("include") == "nes")
+		includeNES := r.URL.Query().Get("include") == "nes"
+		games, err := imports.readCatalog(dir, includeNES)
 		if err != nil {
 			sendJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "library_unavailable"})
 			return
@@ -185,9 +194,18 @@ func applicationWithImportStore(dir string, imports *importStore) http.Handler {
 			sendJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "library_unavailable"})
 			return
 		}
+		if covers != nil && includeNES {
+			covers.setCatalog(games)
+			w.Header().Set("X-Games-Covers", "1")
+		}
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write(body)
 	})
+	if covers != nil {
+		mux.HandleFunc("GET /api/v1/covers/{id}", func(w http.ResponseWriter, r *http.Request) {
+			covers.serve(w, r, accounts)
+		})
+	}
 	mux.HandleFunc("GET /api/v1/version", func(w http.ResponseWriter, _ *http.Request) {
 		sendJSON(w, http.StatusOK, map[string]string{"version": version})
 	})
@@ -214,7 +232,7 @@ func applicationWithImportStore(dir string, imports *importStore) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
 		w.Header().Set("X-Content-Type-Options", "nosniff")
-		w.Header().Set("Content-Security-Policy", "default-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'")
+		w.Header().Set("Content-Security-Policy", "default-src 'self'; img-src 'self' blob:; object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'")
 		if !allowedHost(r.Host, configuredHost) {
 			http.Error(w, "Local Games access only", http.StatusForbidden)
 			return

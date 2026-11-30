@@ -67,6 +67,10 @@ fieldset { border: 0; padding: 0; margin: 0; min-width: 0; }
 .game-icon.psx { background: #28445e; color: #d2eaff; }
 .game-icon.gba { background: #283d33; color: #d6f0c6; }
 .game-icon.nes { background: #513438; color: #ffdbdc; }
+.game-icon.cover-slot { position: relative; width: 4rem; height: 4.5rem; overflow: hidden; }
+.cover-slot img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; visibility: hidden; }
+.game-icon.has-cover { color: transparent; background: transparent; }
+.game-icon.has-cover img { visibility: visible; }
 .badge { color: var(--muted); font-size: .8rem; }
 .upload-drop { border-style: dashed; text-align: center; padding: clamp(1rem, 4vw, 2.25rem); }
 .upload-drop[data-active=true] { background: #26332b; border-color: var(--accent); }
