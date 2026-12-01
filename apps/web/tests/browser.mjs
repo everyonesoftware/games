@@ -34,7 +34,8 @@ try {
   await new Promise((done, reject) => listener.close((error) => error ? reject(error) : done()));
   const base = `http://127.0.0.1:${port}`;
   server = spawn(resolve(executable), ['-listen', `127.0.0.1:${port}`, '-library', library], {
-    stdio: 'inherit', env: { ...process.env, GAMES_UPLOAD_DIR: imports, GAMES_AUTH_DIR: accounts, GAMES_ALLOWED_HOST: '', GAMES_DISABLE_COVERS: '1' },
+    stdio: 'inherit', env: { ...process.env, GAMES_UPLOAD_DIR: imports, GAMES_AUTH_DIR: accounts, GAMES_ALLOWED_HOST: '', GAMES_DISABLE_COVERS: '1',
+      GAMES_IGDB_CLIENT_ID: 'fixture-environment-client', GAMES_IGDB_CLIENT_SECRET: 'fixture-environment-secret' },
   });
   let spawnError;
   server.on('error', (error) => { spawnError = error; });
@@ -64,6 +65,7 @@ try {
     assert.deepEqual(await target.getByRole('heading', { level: 1 }).allTextContents(), ['Sign in']);
     assert.equal(await target.getByRole('navigation').count(), 0);
     assert.equal(await target.getByRole('searchbox').count(), 0);
+    assert.equal(await target.getByRole('heading', { name: 'IGDB', exact: true }).count(), 0);
   };
   const authHeaders = { 'X-Games-Request': '1' };
   const bindingHeaders = async (target) => {
@@ -82,13 +84,15 @@ try {
     return (await reply).status();
   };
 
-  const setup = await browser.newPage({ viewport: { width: 390, height: 720 } });
+  const setup = await browser.newPage({ viewport: { width: 320, height: 720 }, hasTouch: true });
+  setup.setDefaultTimeout(8000);
   setup.on('pageerror', (error) => errors.push(error.message));
   try {
     await setup.goto(`${base}/#settings`);
     await setup.getByRole('heading', { name: 'Create your first account' }).waitFor({ timeout: 2500 });
     await setup.getByText(/first account.*default administrator/i).waitFor();
     assert.equal(await setup.getByRole('navigation').count(), 0);
+    assert.equal((await setup.request.get(`${base}/api/v1/settings/igdb`)).status(), 401);
     const form = setup.locator('#setup-form');
     await form.getByLabel('Username', { exact: true }).fill(admin.toUpperCase());
     await form.getByLabel('Password', { exact: true }).fill(adminPassword);
@@ -104,9 +108,109 @@ try {
     assert.equal(await setup.locator('#setup-password').inputValue(), '');
     assert.equal(await submitLogin(setup, admin, adminPassword), 200);
     await setup.getByRole('list', { name: 'Accounts' }).getByText(admin, { exact: true }).waitFor();
+    const igdb = setup.getByRole('region', { name: 'IGDB', exact: true });
+    await igdb.getByText('Configured using server environment credentials.').waitFor();
+    assert.equal(await igdb.getByLabel('Client ID').inputValue(), '');
+    assert.equal(await igdb.getByLabel('Client Secret').inputValue(), '');
+    assert.equal(await igdb.getByLabel('Client Secret').getAttribute('type'), 'password');
+    await igdb.getByRole('button', { name: 'Disconnect' }).waitFor();
+    assert(!await igdb.textContent().then((text) => text.includes('fixture-environment')));
+    const igdbHeaders = await bindingHeaders(setup);
+    const igdbRead = await setup.request.get(`${base}/api/v1/settings/igdb`, { headers: igdbHeaders });
+    assert.equal(igdbRead.status(), 200);
+    assert.deepEqual(await igdbRead.json(), { configured: true, source: 'environment' });
+
+    // Keep all Games reads and DELETE real. Only PUT uses a browser fixture so
+    // success can be exercised without making external Twitch/IGDB calls.
+    const clientId = igdb.getByLabel('Client ID');
+    const clientSecret = igdb.getByLabel('Client Secret');
+    const draft = { clientId: 'fixture-entered-client', clientSecret: 'fixture-entered-secret' };
+    const writes = [];
+    const putReplies = [400, 502, 503, 409, 200];
+    await setup.route('**/api/v1/settings/igdb', async (route) => {
+      const request = route.request();
+      if (request.method() !== 'PUT') return route.continue();
+      writes.push({ body: request.postDataJSON(), request: request.headers()['x-games-request'], binding: request.headers()['x-games-session'] });
+      const status = putReplies.shift();
+      await route.fulfill({ status, json: status === 200 ? { configured: true, source: 'saved' } : { error: draft.clientSecret } });
+    });
+    await clientId.fill(draft.clientId);
+    await clientSecret.fill(draft.clientSecret);
+    const replace = igdb.getByRole('button', { name: 'Replace connection' });
+    const dismiss = igdb.getByRole('button', { name: 'Dismiss IGDB message' });
+    await replace.click();
+    await igdb.getByText('The IGDB credentials were rejected. Check the Client ID and Client Secret.', { exact: true }).waitFor();
+    const closeBox = await dismiss.boundingBox();
+    const messageBox = await igdb.locator('#igdb-notice').boundingBox();
+    assert(closeBox.width >= 44 && closeBox.height >= 44 && closeBox.x >= messageBox.x + messageBox.width);
+    assert(await setup.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    await dismiss.focus();
+    await setup.keyboard.press('Enter');
+    await dismiss.waitFor({ state: 'hidden' });
+    assert.equal(await setup.evaluate(() => document.activeElement.id), 'igdb-title');
+    const refreshed = setup.waitForResponse((response) => response.request().method() === 'GET' && response.url().endsWith('/api/v1/settings/igdb'));
+    await igdb.getByRole('button', { name: 'Refresh IGDB status' }).click();
+    assert.equal((await refreshed).status(), 200);
+    assert.equal(await dismiss.count(), 0);
+
+    await replace.click();
+    await igdb.getByText('IGDB is unavailable. Try again later.', { exact: true }).waitFor();
+    await dismiss.tap();
+    await dismiss.waitFor({ state: 'hidden' });
+    await replace.click();
+    await igdb.getByText('IGDB settings storage is unavailable. Refresh IGDB status before trying again.', { exact: true }).waitFor();
+    assert.equal(await clientSecret.isEnabled(), false);
+    await igdb.getByRole('button', { name: 'Refresh IGDB status' }).click();
+    await replace.click();
+    await igdb.getByText('The IGDB connection changed in another session. Refresh IGDB status before trying again.', { exact: true }).waitFor();
+    assert.equal(await clientSecret.isEnabled(), false);
+    assert.equal(await clientSecret.inputValue(), '');
+    await igdb.getByRole('button', { name: 'Refresh IGDB status' }).click();
+    await clientId.fill(draft.clientId);
+    await clientSecret.fill(draft.clientSecret);
+    await replace.click();
+    await igdb.getByText('IGDB connection saved.', { exact: true }).waitFor();
+    await igdb.getByText('Configured using saved credentials.', { exact: true }).waitFor();
+    assert.deepEqual(writes, Array.from({ length: 5 }, () => ({ body: draft, request: '1', binding: igdbHeaders['X-Games-Session'] })));
+    assert.equal(await clientId.inputValue(), '');
+    assert.equal(await clientSecret.inputValue(), '');
+    assert(!await setup.evaluate(() => {
+      return [JSON.stringify(localStorage), JSON.stringify(sessionStorage), document.cookie].some((value) => value.includes('fixture-entered-'));
+    }));
+
+    const disconnect = igdb.getByRole('button', { name: 'Disconnect' });
+    const deletes = [];
+    setup.on('request', (request) => { if (request.method() === 'DELETE' && request.url().endsWith('/api/v1/settings/igdb')) deletes.push(request); });
+    setup.once('dialog', (dialog) => dialog.dismiss());
+    await disconnect.click();
+    assert.equal(deletes.length, 0);
+    assert.equal(await disconnect.isVisible(), true);
+    setup.once('dialog', (dialog) => dialog.accept());
+    const deleted = setup.waitForResponse((response) => response.request().method() === 'DELETE' && response.url().endsWith('/api/v1/settings/igdb'));
+    await disconnect.click();
+    assert.equal((await deleted).status(), 200);
+    await igdb.getByText('IGDB disconnected.', { exact: true }).waitFor();
+    await igdb.getByText('Not connected.', { exact: true }).waitFor();
+    await disconnect.waitFor({ state: 'hidden' });
+    assert.equal(deletes.length, 1);
+    await dismiss.click();
+    await setup.getByRole('link', { name: 'Library' }).click();
+    await setup.getByRole('link', { name: 'Settings' }).click();
+    const connectionReadback = await setup.request.get(`${base}/api/v1/settings/igdb`, { headers: igdbHeaders });
+    assert.equal(connectionReadback.status(), 200);
+    assert.deepEqual(await connectionReadback.json(), { configured: false, source: 'none' });
+    await igdb.getByRole('button', { name: 'Save connection' }).waitFor();
+    assert.equal(await dismiss.count(), 0);
+
+    await clientId.fill(draft.clientId);
+    await clientSecret.fill(draft.clientSecret);
     const logout = setup.waitForResponse((response) => response.url().endsWith('/api/v1/auth/logout'));
     await setup.getByRole('button', { name: 'Sign out' }).click();
     assert.equal((await logout).status(), 204);
+    await assertSignedOut(setup);
+    assert.equal(await setup.locator('#igdb-client-id').inputValue(), '');
+    assert.equal(await setup.locator('#igdb-client-secret').inputValue(), '');
+    console.log('Chromium PASS: admin IGDB status, masked credentials, save/errors, real disconnect, and sign-out cleanup.');
     await setup.reload();
     await assertSignedOut(setup);
     await setup.locator('#login-controls:enabled').waitFor();
@@ -606,12 +710,17 @@ try {
   const reader = await browser.newPage({ viewport: { width: 320, height: 640 } });
   reader.setDefaultTimeout(8000);
   reader.on('pageerror', (error) => errors.push(error.message));
+  const readerIGDBRequests = [];
+  reader.on('request', (request) => { if (request.url().endsWith('/api/v1/settings/igdb')) readerIGDBRequests.push(request); });
   await reader.goto(`${base}/#settings`);
   await assertSignedOut(reader);
   assert.equal(await submitLogin(reader, regular, regularPassword), 200);
   const readerHeaders = await bindingHeaders(reader);
   await reader.getByRole('heading', { name: 'Settings', exact: true }).waitFor();
   assert.equal(await reader.getByRole('heading', { name: 'Accounts' }).count(), 0);
+  assert.equal(await reader.getByRole('region', { name: 'IGDB', exact: true }).count(), 0);
+  assert.equal(readerIGDBRequests.length, 0);
+  assert.equal((await reader.request.get(`${base}/api/v1/settings/igdb`, { headers: readerHeaders })).status(), 403);
   assert.equal((await reader.request.get(`${base}/api/v1/accounts`)).status(), 403);
   await reader.getByRole('link', { name: 'Library' }).click();
   await reader.getByText('8 games', { exact: true }).waitFor();

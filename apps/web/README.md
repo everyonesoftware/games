@@ -69,8 +69,10 @@ The browser reviews up to 32 files, 1 GiB per file and 2 GiB per batch. It recog
 ### Search IGDB (recommended)
 
 1. Register a **Confidential** application in the Twitch Developer Console. Copy its Client ID and generate a Client Secret.
-2. Set `GAMES_IGDB_CLIENT_ID` and `GAMES_IGDB_CLIENT_SECRET` on the Games container. If you use the repository's Docker Compose file, supply both as private Compose variables. With another stack, add them to the `games` service's environment. Don't commit the secret or put it in browser settings.
-3. Recreate the container. Sign in to Games with an account that can upload, open a game, and choose **Game details → ⋯ → Identify**. Search, choose a match on the game's platform, and confirm.
+2. Sign in to the Games web app as an administrator over your private HTTPS connection. Open **Settings → IGDB**, enter the Client ID and Client Secret, and save. Games checks the connection before saving it; no container restart or environment variables are required.
+3. With an account that can upload, open a game and choose **Game details → ⋯ → Identify**. Search, choose a match on the game's platform, and confirm.
+
+Games stores the connection on the persistent accounts volume in an owner-only file. Protect that volume and its backups. Settings never shows the saved secret; enter a new ID and secret together to replace the connection. Existing deployments using `GAMES_IGDB_CLIENT_ID` and `GAMES_IGDB_CLIENT_SECRET` still work until an administrator saves or disconnects a connection in Settings. Disconnecting stops live IGDB searches without deleting previously identified games or reactivating the environment-based connection.
 
 No Twitch sign-in or JSON file is required for players. Opening **Identify** searches IGDB with the game's library title and platform; editing the search sends the new terms instead. Confirming a match looks up the selected IGDB ID. Games does not send ROM files. It saves the selected ID and game details on the accounts volume, so saved details still work offline. This does not change the game file or artwork. IGDB is used for Game Details only; import suggestions still use the optional local catalog below.
 

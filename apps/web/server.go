@@ -187,12 +187,8 @@ func applicationWithStoreTransport(dir string, imports *importStore, covers *cov
 	metadata := newGameMetadataStore(strings.TrimSpace(os.Getenv("GAMES_METADATA_FILE")), func() ([]game, error) {
 		return imports.readCatalog(dir, true)
 	})
-	clientID := strings.TrimSpace(os.Getenv("GAMES_IGDB_CLIENT_ID"))
-	clientSecret := strings.TrimSpace(os.Getenv("GAMES_IGDB_CLIENT_SECRET"))
-	if (clientID == "") != (clientSecret == "") {
-		log.Print("Games IGDB disabled: set both GAMES_IGDB_CLIENT_ID and GAMES_IGDB_CLIENT_SECRET")
-	}
-	metadata.igdb = newIGDBClient(clientID, clientSecret, transport)
+	metadata.igdb.Store(loadIGDBConnection(accounts, transport))
+	metadata.igdbSettingsRoutes(mux, accounts, transport)
 	metadata.loadMatches(accounts)
 	mux.HandleFunc("GET /api/v1/game-details/{id}", func(w http.ResponseWriter, r *http.Request) {
 		metadata.serve(w, r, accounts)

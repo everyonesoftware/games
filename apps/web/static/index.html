@@ -123,6 +123,24 @@
           <div class="heading"><h2>Current Version: <span id="version">Checking…</span></h2><button id="check" type="button" disabled>Check for updates</button></div>
           <div class="status notice" hidden><p id="update-status" role="status"></p><button type="button" aria-label="Dismiss update message">×</button></div>
         </div>
+        <section id="igdb-panel" class="panel" aria-labelledby="igdb-title" hidden>
+          <h2 id="igdb-title" tabindex="-1">IGDB</h2>
+          <p class="muted">Use Twitch application credentials to enable IGDB game identification. Credentials saved here override credentials set in the server environment.</p>
+          <p id="igdb-status" role="status">Checking IGDB configuration…</p>
+          <form id="igdb-form" class="stack" method="post" autocomplete="off">
+            <fieldset id="igdb-controls" class="stack" disabled>
+              <legend>Connection credentials</legend>
+              <label>Client ID<input id="igdb-client-id" autocomplete="off" required></label>
+              <label>Client Secret<input id="igdb-client-secret" type="password" autocomplete="off" required></label>
+              <button id="igdb-save" class="primary" type="submit">Save connection</button>
+            </fieldset>
+          </form>
+          <div class="igdb-actions">
+            <button id="igdb-refresh" type="button" disabled>Refresh IGDB status</button>
+            <button id="igdb-disconnect" type="button" hidden>Disconnect</button>
+          </div>
+          <div class="status notice" hidden><p id="igdb-notice" role="status"></p><button type="button" aria-label="Dismiss IGDB message">×</button></div>
+        </section>
         <div id="accounts-panel" class="panel" hidden>
           <h2 id="accounts-title" tabindex="-1">Accounts</h2>
           <form id="create-account" class="stack" method="post">

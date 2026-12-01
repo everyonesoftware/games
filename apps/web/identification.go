@@ -221,12 +221,13 @@ type matchCandidate struct {
 	Releases  []gameRelease `json:"releases,omitempty"`
 }
 
-func (s *gameMetadataStore) identifyAvailable() bool {
-	return (s.database != nil || s.igdb != nil) && !s.matches.unavailable
+func (s *gameMetadataStore) identifyAvailable(client *igdbClient) bool {
+	return (s.database != nil || client != nil) && !s.matches.unavailable
 }
 
 func (s *gameMetadataStore) searchMatches(w http.ResponseWriter, r *http.Request, item game, online bool) {
-	if online && s.igdb == nil || !online && s.database == nil {
+	client := s.onlineClient()
+	if online && client == nil || !online && s.database == nil {
 		apiFailure(w, 503, "metadata_unavailable")
 		return
 	}
@@ -241,7 +242,7 @@ func (s *gameMetadataStore) searchMatches(w http.ResponseWriter, r *http.Request
 		result.Current = current.ID
 	}
 	if online {
-		records, more, err := s.igdb.search(r.Context(), item.Platform, query)
+		records, more, err := client.search(r.Context(), item.Platform, query)
 		if err != nil {
 			apiFailure(w, http.StatusBadGateway, "igdb_unavailable")
 			return
@@ -349,7 +350,8 @@ func (s *gameMetadataStore) saveMatch(w http.ResponseWriter, r *http.Request, ac
 		apiFailure(w, 403, "upload_forbidden")
 		return
 	}
-	if !s.identifyAvailable() {
+	client := s.onlineClient()
+	if !s.identifyAvailable(client) {
 		apiFailure(w, 503, "metadata_unavailable")
 		return
 	}
@@ -369,7 +371,7 @@ func (s *gameMetadataStore) saveMatch(w http.ResponseWriter, r *http.Request, ac
 	}
 	var record metadataRecord
 	if request.Source == igdbSource {
-		if s.igdb == nil {
+		if client == nil {
 			apiFailure(w, 503, "metadata_unavailable")
 			return
 		}
@@ -378,7 +380,7 @@ func (s *gameMetadataStore) saveMatch(w http.ResponseWriter, r *http.Request, ac
 			return
 		}
 		var err error
-		record, err = s.igdb.lookup(r.Context(), item.Platform, input.ID)
+		record, err = client.lookup(r.Context(), item.Platform, input.ID)
 		if err != nil {
 			apiFailure(w, http.StatusBadGateway, "igdb_unavailable")
 			return

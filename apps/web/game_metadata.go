@@ -46,7 +46,8 @@ type gameMetadataKey struct {
 
 type gameMetadataStore struct {
 	database       *metadataDatabase
-	igdb           *igdbClient
+	igdb           atomic.Pointer[igdbConnection]
+	igdbPending    *igdbConnection // protected by accountStore.mu; not yet directory-synced
 	matches        gameMatchStore
 	unavailable    bool
 	initialCatalog func() ([]game, error)
@@ -263,13 +264,14 @@ func (s *gameMetadataStore) serve(w http.ResponseWriter, r *http.Request, accoun
 	}
 
 	detail, match := s.matchedDetails(item)
-	if s.unavailable && s.igdb == nil && match.Online == nil {
+	client := s.onlineClient()
+	if s.unavailable && client == nil && match.Online == nil {
 		apiFailure(w, http.StatusServiceUnavailable, "metadata_unavailable")
 		return
 	}
-	if s.identifyAvailable() && account.CanUpload {
+	if s.identifyAvailable(client) && account.CanUpload {
 		w.Header().Set("X-Games-Identify", "1")
-		if s.igdb != nil {
+		if client != nil {
 			w.Header().Set("X-Games-Identify-Source", igdbSource)
 		}
 	}

@@ -24,6 +24,7 @@ const (
 )
 
 var errIGDBUnavailable = errors.New("IGDB metadata unavailable")
+var errIGDBCredentials = errors.New("IGDB credentials rejected")
 
 type igdbClient struct {
 	clientID, secret string
@@ -240,6 +241,25 @@ func (c *igdbClient) games(ctx context.Context, body string, limit int) ([]igdbG
 	return rows, nil
 }
 
+// Verify a new pair without retrying a freshly issued token IGDB rejected.
+func (c *igdbClient) verify(ctx context.Context) error {
+	ctx, cancel := context.WithTimeout(ctx, igdbTimeout)
+	defer cancel()
+	token, err := c.accessToken(ctx, nil)
+	if err != nil {
+		return err
+	}
+	var rows []igdbGame
+	status, err := c.gameRequest(ctx, token, "fields id; limit 1;", &rows)
+	if status == http.StatusUnauthorized || status == http.StatusForbidden {
+		return errIGDBCredentials
+	}
+	if err != nil || rows == nil || len(rows) > 1 || len(rows) == 1 && rows[0].ID <= 0 {
+		return errIGDBUnavailable
+	}
+	return nil
+}
+
 func igdbAcquire(ctx context.Context, gate chan struct{}) error {
 	select {
 	case <-ctx.Done():
@@ -298,7 +318,10 @@ func (c *igdbClient) accessToken(ctx context.Context, rejected *igdbToken) (*igd
 		TokenType   string `json:"token_type"`
 	}
 	start := time.Now()
-	_, err := c.post(ctx, igdbTokenURL, "application/x-www-form-urlencoded", form.Encode(), "", 16<<10, &grant)
+	status, err := c.post(ctx, igdbTokenURL, "application/x-www-form-urlencoded", form.Encode(), "", 16<<10, &grant)
+	if status == http.StatusBadRequest || status == http.StatusUnauthorized || status == http.StatusForbidden {
+		return nil, errIGDBCredentials
+	}
 	if err != nil {
 		return nil, err
 	}

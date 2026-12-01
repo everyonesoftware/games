@@ -50,6 +50,7 @@ const loginNotice = banner('login-notice', () => !retrySignOut.hidden ? retrySig
   accountEntryBlocked() ? $('sign-in-title') : $($('setup-form').hidden ? 'login-username' : 'setup-username'));
 const libraryNotice = banner('library-notice', () => $('refresh').disabled ? $('library-title') : $('refresh'));
 const versionNotice = banner('update-status', () => $('check').disabled ? $('settings-title') : $('check'));
+const igdbNotice = banner('igdb-notice', () => $('igdb-title'));
 const accountNotice = banner('account-notice', () => $('accounts-title'));
 const detailNotice = banner('detail-notice', () => $('detail-actions').hidden ? $('game-detail-title') : $('detail-menu-button'));
 const coverPicker = setupCoverPicker({$, privateRequest, readJSON, workspaceSession, activeSession,
@@ -391,6 +392,118 @@ async function refreshAccount(context) {
   }
 }
 
+const igdbPath = '/api/v1/settings/igdb';
+const igdbStatus = {
+  none: 'Not connected.',
+  environment: 'Configured using server environment credentials.',
+  saved: 'Configured using saved credentials.',
+};
+let igdbSource;
+let igdbBusy = false;
+
+function renderIGDB(method) {
+  $('igdb-status').textContent = igdbSource ? igdbStatus[igdbSource] :
+    igdbBusy ? 'Checking IGDB configuration…' : 'IGDB configuration unknown.';
+  $('igdb-controls').disabled = igdbBusy || !igdbSource;
+  $('igdb-refresh').disabled = igdbBusy;
+  $('igdb-save').textContent = method === 'PUT' ? 'Testing connection…' :
+    igdbSource === 'saved' || igdbSource === 'environment' ? 'Replace connection' : 'Save connection';
+  $('igdb-disconnect').hidden = !igdbSource || igdbSource === 'none';
+  $('igdb-disconnect').disabled = igdbBusy;
+}
+
+function resetIGDB() {
+  igdbSource = undefined;
+  igdbBusy = false;
+  $('igdb-panel').hidden = true;
+  $('igdb-form').reset();
+  igdbNotice();
+  renderIGDB();
+}
+
+async function manageIGDB({context = session, method = 'GET', body} = {}) {
+  if (!activeSession(context) || !context.account.admin || $('igdb-panel').hidden || igdbBusy) return;
+  const writing = method !== 'GET';
+  if (writing && (!igdbSource || $('settings').hidden || context !== workspaceSession())) return;
+  igdbBusy = true;
+  if (writing) igdbNotice();
+  renderIGDB(method);
+  try {
+    const response = await privateRequest(context, igdbPath, {method, body, timeout: 12000});
+    if (!activeSession(context)) return;
+    if (response.status === 403) {
+      resetIGDB();
+      if (workspaceSession() === context && !$('settings').hidden) $('settings-title').focus({preventScroll: true});
+      return;
+    }
+    if (writing && response.status === 409) {
+      igdbSource = undefined;
+      $('igdb-form').reset();
+      igdbNotice('The IGDB connection changed in another session. Refresh IGDB status before trying again.', true);
+      return;
+    }
+    if (response.status === 503) {
+      igdbSource = undefined;
+      igdbNotice('IGDB settings storage is unavailable. Refresh IGDB status before trying again.', true);
+      return;
+    }
+    if (method === 'PUT' && response.status === 400) {
+      igdbNotice('The IGDB credentials were rejected. Check the Client ID and Client Secret.', true);
+      return;
+    }
+    if (method === 'PUT' && response.status === 502) {
+      igdbNotice('IGDB is unavailable. Try again later.', true);
+      return;
+    }
+    const {configured, source} = await readJSON(response, 1024);
+    if (!activeSession(context)) return;
+    if (typeof source !== 'string' || !Object.hasOwn(igdbStatus, source) || configured !== (source !== 'none') ||
+        (method === 'PUT' && source !== 'saved') || (method === 'DELETE' && source !== 'none')) throw new Error('Invalid IGDB status');
+    igdbSource = source;
+    if (writing) {
+      $('igdb-form').reset();
+      igdbNotice(method === 'PUT' ? 'IGDB connection saved.' : 'IGDB disconnected.');
+    }
+  } catch {
+    if (!activeSession(context)) return;
+    igdbSource = undefined;
+    igdbNotice(writing ? 'Could not confirm the IGDB change. Refresh IGDB status before trying again.' :
+      'Could not load IGDB configuration. Refresh IGDB status to try again.', true);
+  } finally {
+    if (activeSession(context)) {
+      igdbBusy = false;
+      renderIGDB();
+      if (writing && !$('igdb-panel').hidden && !$('settings').hidden && !$('private-shell').hidden &&
+          document.activeElement === document.body) $('igdb-title').focus({preventScroll: true});
+    }
+  }
+}
+
+$('igdb-refresh').addEventListener('click', () => {
+  const context = workspaceSession();
+  if (!context || $('settings').hidden) return;
+  igdbNotice();
+  void manageIGDB({context});
+});
+
+$('igdb-form').addEventListener('submit', (event) => {
+  event.preventDefault();
+  const context = workspaceSession();
+  if (!context || $('igdb-controls').disabled || $('settings').hidden) return;
+  void manageIGDB({context, method: 'PUT', body: {
+    clientId: $('igdb-client-id').value,
+    clientSecret: $('igdb-client-secret').value,
+  }});
+});
+
+$('igdb-disconnect').addEventListener('click', () => {
+  const context = workspaceSession();
+  if (!context?.account.admin || $('settings').hidden || $('igdb-panel').hidden || igdbBusy || !igdbSource || igdbSource === 'none') return;
+  if (window.confirm('Disconnect IGDB for this server? This removes any saved IGDB credentials and stops live IGDB searches. Existing game matches are kept.')) {
+    void manageIGDB({context, method: 'DELETE'});
+  }
+});
+
 let accountsBusy = false;
 function setAccountsBusy(busy) {
   accountsBusy = busy;
@@ -498,6 +611,7 @@ function clearSession(moveFocus = false) {
   $('check').disabled = true;
   versionNotice();
   upload.reset();
+  resetIGDB();
   $('account-list').replaceChildren();
   $('create-account').reset();
   $('accounts-panel').hidden = true;
@@ -630,6 +744,7 @@ async function startSession(details, moveFocus) {
   $('sign-in').hidden = true;
   $('private-shell').hidden = document.hidden || context.validation.suspended || !context.validation.done;
   $('accounts-panel').hidden = !context.account.admin;
+  $('igdb-panel').hidden = !context.account.admin;
   navigate(moveFocus);
   void loadLibrary();
   void loadVersion();
@@ -657,7 +772,12 @@ function navigate(moveFocus = false) {
     else link.removeAttribute('aria-current');
   }
   if (destination === 'add-games') void upload.load(session);
-  if (destination === 'settings' && session.account.admin) void manageAccounts();
+  if (destination === 'settings' && session.account.admin) {
+    void manageAccounts();
+    void manageIGDB();
+  } else {
+    $('igdb-form').reset();
+  }
   if (destination === 'game-detail') {
     if ((enteringDetail || lastDetailID !== detailID) && moveFocus) window.scrollTo(0, 0);
     lastDetailID = detailID;
@@ -684,7 +804,10 @@ const suspendWorkspace = () => {
 };
 window.addEventListener('focus', checkForeground);
 window.addEventListener('pageshow', (event) => { if (event.persisted) checkForeground(); });
-window.addEventListener('pagehide', suspendWorkspace);
+window.addEventListener('pagehide', () => {
+  $('igdb-form').reset();
+  suspendWorkspace();
+});
 document.addEventListener('visibilitychange', () => {
   if (document.hidden) suspendWorkspace();
   else checkForeground();

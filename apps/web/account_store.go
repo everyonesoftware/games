@@ -95,14 +95,18 @@ func newCredential(a account, password string) (credential, error) {
 }
 
 func readAccountFile(root *os.Root) ([]byte, error) {
-	info, err := root.Lstat(accountFile)
+	return readPrivateAccountFile(root, accountFile, maxAccountFile)
+}
+
+func readPrivateAccountFile(root *os.Root, name string, limit int64) ([]byte, error) {
+	info, err := root.Lstat(name)
 	if err != nil {
 		return nil, err
 	}
-	if !info.Mode().IsRegular() || info.Size() > maxAccountFile || info.Mode().Perm() != 0600 {
+	if !info.Mode().IsRegular() || info.Size() > limit || info.Mode().Perm() != 0600 {
 		return nil, errAccountConfig
 	}
-	f, err := root.Open(accountFile)
+	f, err := root.Open(name)
 	if err != nil {
 		return nil, errAccountConfig
 	}
@@ -111,8 +115,8 @@ func readAccountFile(root *os.Root) ([]byte, error) {
 	if err != nil || !os.SameFile(info, opened) {
 		return nil, errAccountConfig
 	}
-	data, err := io.ReadAll(io.LimitReader(f, maxAccountFile+1))
-	if err != nil || len(data) > maxAccountFile || !utf8.Valid(data) {
+	data, err := io.ReadAll(io.LimitReader(f, limit+1))
+	if err != nil || int64(len(data)) > limit || !utf8.Valid(data) {
 		return nil, errAccountConfig
 	}
 	return data, nil
@@ -310,11 +314,34 @@ func checkAccountDirWritable(root *os.Root) error {
 
 func writeAccountFile(root *os.Root, destination string, data []byte, first bool, syncDir func(*os.Root) error) (bool, error) {
 	name := ".accounts-" + rand.Text()
-	temp, err := root.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
-	if err != nil {
+	if err := stagePrivateAccountFile(root, name, data); err != nil {
 		return false, err
 	}
 	defer root.Remove(name)
+	var err error
+	if first {
+		// Do not overwrite a store another process may have initialized.
+		err = root.Link(name, destination)
+	} else {
+		err = root.Rename(name, destination)
+	}
+	if err != nil {
+		return false, err
+	}
+	return true, syncDir(root)
+}
+
+// The caller owns the staged name after a successful return.
+func stagePrivateAccountFile(root *os.Root, name string, data []byte) (err error) {
+	temp, err := root.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		if err != nil {
+			root.Remove(name)
+		}
+	}()
 	// A restrictive process umask may remove owner bits. Set the exact mode
 	// on the open file before publishing it, as restart requires mode 0600.
 	if err = temp.Chmod(0600); err == nil {
@@ -333,19 +360,7 @@ func writeAccountFile(root *os.Root, destination string, data []byte, first bool
 	if closeErr := temp.Close(); err == nil {
 		err = closeErr
 	}
-	if err != nil {
-		return false, err
-	}
-	if first {
-		// Do not overwrite a store another process may have initialized.
-		err = root.Link(name, destination)
-	} else {
-		err = root.Rename(name, destination)
-	}
-	if err != nil {
-		return false, err
-	}
-	return true, syncDir(root)
+	return err
 }
 
 func syncAccountDirectory(root *os.Root) error {
