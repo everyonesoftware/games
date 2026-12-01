@@ -1,6 +1,7 @@
 import { setupUpload } from './upload.js';
 import { catalogCoverPreferences, loadCoverImage, preferenceOrder, setupCoverPicker } from './cover-picker.js';
 import { artworkID, gamePath, platformMark, routeGameID, setupGameDetail } from './game-detail.js';
+import { setupIdentifyPicker } from './identify-picker.js';
 
 const $ = (id) => document.getElementById(id);
 const platforms = new Map([['nes', 'NES'], ['snes', 'SNES'], ['psx', 'PlayStation'], ['gba', 'Game Boy Advance']]);
@@ -62,7 +63,8 @@ const coverPicker = setupCoverPicker({$, privateRequest, readJSON, workspaceSess
     gameDetail.publish(context, id, record, kind);
   }, notify: detailNotice,
 });
-const gameDetail = setupGameDetail({$, platforms, activeSession, workspaceSession, privateRequest, readJSON, coverPicker, notice: detailNotice});
+const identifyPicker = setupIdentifyPicker({$});
+const gameDetail = setupGameDetail({$, platforms, activeSession, workspaceSession, privateRequest, readJSON, coverPicker, identifyPicker, notice: detailNotice});
 
 function request(path, {method = 'GET', body, context, sessionId = context?.id, cancel, timeout = 8000} = {}) {
   const signal = AbortSignal.any([AbortSignal.timeout(timeout), context?.controller.signal, cancel].filter(Boolean));
@@ -345,7 +347,7 @@ async function loadVersion(manual = false) {
   }
 }
 
-const upload = setupUpload({ $, platforms, getJSON, getAccount: refreshAccount, unauthorized, banner,
+const upload = setupUpload({ $, platforms, getJSON, getAccount: refreshAccount, unauthorized, banner, identifyPicker, privateRequest, readJSON,
   workspaceSession, activeSession, onImported: () => {
   $('search').value = $('platform').value = '';
   void loadLibrary();
@@ -479,6 +481,7 @@ function clearSession(moveFocus = false) {
   previous?.controller.abort();
   libraryGeneration++;
   coverPicker.close(false);
+  identifyPicker.close();
   gameDetail.clear();
   coversEnabled = coverPreferencesEnabled = false;
   backgroundsEnabled = backgroundPreferencesEnabled = libraryFailed = false;
@@ -583,6 +586,7 @@ function revalidateWorkspace(context, restart = false) {
   const shell = $('private-shell');
   const focus = previous && !previous.done ? previous.focus : document.activeElement;
   coverPicker.suspend();
+  identifyPicker.suspend();
   gameDetail.closeMenu();
   shell.hidden = true;
   const check = {focus, done: false};
@@ -597,6 +601,7 @@ function revalidateWorkspace(context, restart = false) {
       if (context.ready && !document.hidden && !check.suspended) {
         shell.hidden = false;
         if (!$('game-detail').hidden) coverPicker.resume(context);
+        identifyPicker.resume();
         if (document.activeElement === document.body && shell.contains(focus)) focus.focus({preventScroll: true});
       }
       return true;
@@ -639,6 +644,7 @@ function navigate(moveFocus = false) {
   const destination = detailID !== undefined ? 'game-detail' : navigation.includes(hash) ? hash : 'library';
   const leavingDetail = destination !== 'game-detail' && !$('game-detail').hidden;
   const enteringDetail = destination === 'game-detail' && $('game-detail').hidden;
+  if (destination !== 'add-games' && !$('add-games').hidden) identifyPicker.close();
   if (destination !== 'game-detail') {
     coverPicker.leave();
     gameDetail.clear();
@@ -671,6 +677,7 @@ window.addEventListener('hashchange', () => navigate(true));
 const checkForeground = () => { if (!document.hidden && session) void revalidateWorkspace(session); };
 const suspendWorkspace = () => {
   coverPicker.suspend();
+  identifyPicker.suspend();
   gameDetail.closeMenu();
   $('private-shell').hidden = true;
   if (session?.validation) session.validation.suspended = true;

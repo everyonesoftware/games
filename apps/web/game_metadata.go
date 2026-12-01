@@ -26,10 +26,11 @@ const (
 )
 
 type gameDetails struct {
-	Description string        `json:"description,omitempty"`
-	Platforms   []string      `json:"platforms,omitempty"`
-	Releases    []gameRelease `json:"releases,omitempty"`
-	Developer   string        `json:"developer,omitempty"`
+	MatchedTitle string        `json:"matchedTitle,omitempty"`
+	Description  string        `json:"description,omitempty"`
+	Platforms    []string      `json:"platforms,omitempty"`
+	Releases     []gameRelease `json:"releases,omitempty"`
+	Developer    string        `json:"developer,omitempty"`
 }
 
 type gameRelease struct {
@@ -43,21 +44,22 @@ type gameMetadataKey struct {
 }
 
 type gameMetadataStore struct {
-	details        map[gameMetadataKey]gameDetails // immutable after construction
+	database       *metadataDatabase
+	matches        gameMatchStore
 	unavailable    bool
 	initialCatalog func() ([]game, error)
 	initialize     sync.Once
 	sequence       atomic.Uint64
 	mu             sync.RWMutex
 	published      uint64
-	games          map[string]gameMetadataKey
+	games          map[string]game
 }
 
 func newGameMetadataStore(path string, fullCatalog func() ([]game, error)) *gameMetadataStore {
 	s := &gameMetadataStore{initialCatalog: fullCatalog}
 	if path != "" {
 		var err error
-		s.details, err = readGameMetadata(path)
+		s.database, err = readGameMetadata(path)
 		if err != nil {
 			s.unavailable = true
 			log.Print("Games metadata unavailable: check GAMES_METADATA_FILE")
@@ -66,7 +68,7 @@ func newGameMetadataStore(path string, fullCatalog func() ([]game, error)) *game
 	return s
 }
 
-func readGameMetadata(path string) (map[gameMetadataKey]gameDetails, error) {
+func readGameMetadata(path string) (*metadataDatabase, error) {
 	info, err := os.Stat(path)
 	if err != nil {
 		return nil, err
@@ -90,26 +92,22 @@ func readGameMetadata(path string) (map[gameMetadataKey]gameDetails, error) {
 	if err := json.Unmarshal(data, &entries); err != nil || entries == nil || len(entries) > maxGames {
 		return nil, errors.New("metadata must be one bounded JSON array")
 	}
-	details := make(map[gameMetadataKey]gameDetails, len(entries))
+	db := &metadataDatabase{records: make(map[string]metadataRecord, len(entries))}
 	for _, raw := range entries {
-		var key gameMetadataKey
-		var value gameDetails
+		var record metadataRecord
 		if err := decodeMetadataObject(raw, map[string]any{
-			"platform": &key.platform, "title": &key.title,
-			"description": &value.Description, "platforms": &value.Platforms,
-			"releases": &value.Releases, "developer": &value.Developer,
+			"id": &record.ID, "platform": &record.key.platform, "title": &record.key.title,
+			"description": &record.details.Description, "platforms": &record.details.Platforms,
+			"releases": &record.details.Releases, "developer": &record.details.Developer,
 		}); err != nil {
 			return nil, err
 		}
-		if _, duplicate := details[key]; duplicate {
-			return nil, errors.New("duplicate metadata catalog key")
-		}
-		if !validMetadataEntry(key, value) {
+		if !validMetadataEntry(record.key, record.details) || !db.add(record) {
 			return nil, errors.New("invalid metadata entry")
 		}
-		details[key] = value
 	}
-	return details, nil
+	db.index()
+	return db, nil
 }
 
 // Unlike decoding into a struct, this enforces exact field names and rejects
@@ -180,9 +178,9 @@ func validMetadataText(s string, maxBytes int, multiline bool) bool {
 }
 
 func (s *gameMetadataStore) publishCatalog(generation uint64, games []game) {
-	snapshot := make(map[string]gameMetadataKey, len(games))
+	snapshot := make(map[string]game, len(games))
 	for _, g := range games {
-		snapshot[g.ID] = gameMetadataKey{g.Platform, g.Title}
+		snapshot[g.ID] = g
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -193,11 +191,11 @@ func (s *gameMetadataStore) publishCatalog(generation uint64, games []game) {
 	}
 }
 
-func (s *gameMetadataStore) catalogGame(id string) (key gameMetadataKey, known, ready bool) {
+func (s *gameMetadataStore) catalogGame(id string) (item game, known, ready bool) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	key, known = s.games[id]
-	return key, known, s.games != nil
+	item, known = s.games[id]
+	return item, known, s.games != nil
 }
 
 func (s *gameMetadataStore) serve(w http.ResponseWriter, r *http.Request, accounts *accountStore) {
@@ -206,13 +204,13 @@ func (s *gameMetadataStore) serve(w http.ResponseWriter, r *http.Request, accoun
 		apiFailure(w, http.StatusUnauthorized, "authentication_required")
 		return
 	}
-	if r.Method != http.MethodGet {
+	if r.Method != http.MethodGet && r.Method != http.MethodPut {
 		w.Header().Set("Allow", "GET")
 		apiFailure(w, http.StatusMethodNotAllowed, "method_not_allowed")
 		return
 	}
 	id := r.PathValue("id")
-	key, known, ready := s.catalogGame(id)
+	item, known, ready := s.catalogGame(id)
 	if !ready {
 		// A direct link can arrive before /library. Allow at most one fallback
 		// scan; a failed bootstrap can recover on a later full library read.
@@ -229,9 +227,10 @@ func (s *gameMetadataStore) serve(w http.ResponseWriter, r *http.Request, accoun
 				s.publishCatalog(generation, games)
 			}
 		})
-		key, known, ready = s.catalogGame(id)
+		item, known, ready = s.catalogGame(id)
 	}
-	if _, ok := accounts.resolve(r); !ok {
+	account, ok := accounts.resolve(r)
+	if !ok {
 		apiFailure(w, http.StatusUnauthorized, "authentication_required")
 		return
 	}
@@ -247,5 +246,27 @@ func (s *gameMetadataStore) serve(w http.ResponseWriter, r *http.Request, accoun
 		apiFailure(w, http.StatusServiceUnavailable, "metadata_unavailable")
 		return
 	}
-	sendJSON(w, http.StatusOK, s.details[key])
+	if r.Method == http.MethodPut {
+		s.saveMatch(w, r, accounts, account, item)
+		return
+	}
+	if r.PathValue("action") == "matches" {
+		s.searchMatches(w, r, item)
+		return
+	}
+
+	if s.database != nil && account.CanUpload && !s.matches.unavailable {
+		w.Header().Set("X-Games-Identify", "1")
+	}
+	detail, match := s.matchedDetails(item)
+	if match.ID != "" && r.URL.Query().Get("match") == "1" {
+		w.Header().Set("X-Games-Match-Id", match.ID)
+		if match.Operation != "" {
+			w.Header().Set("X-Games-Match-Operation", match.Operation)
+		}
+		if detail.MatchedTitle == "" {
+			detail.MatchedTitle = item.Title
+		}
+	}
+	sendJSON(w, http.StatusOK, detail)
 }

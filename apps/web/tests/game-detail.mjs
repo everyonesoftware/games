@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import {spawn} from 'node:child_process';
 import {createHash, randomBytes} from 'node:crypto';
 import {once} from 'node:events';
-import {mkdir, mkdtemp, rm, writeFile} from 'node:fs/promises';
+import {mkdir, mkdtemp, rename, rm, writeFile} from 'node:fs/promises';
 import {createServer} from 'node:net';
 import {tmpdir} from 'node:os';
 import {join, resolve} from 'node:path';
@@ -15,6 +15,7 @@ const {chromium} = await import(process.env.PLAYWRIGHT_MODULE ? pathToFileURL(re
 const root = await mkdtemp(join(tmpdir(), 'games-detail-'));
 const library = join(root, 'library');
 const accounts = join(root, 'accounts');
+const uploads = join(root, 'uploads');
 const metadata = join(root, 'metadata.json');
 const title = 'Moon Harbor';
 const id = createHash('sha256').update(`${title}.sfc`).digest('hex');
@@ -29,12 +30,15 @@ let processHandle, browser;
 try {
   await mkdir(library);
   await mkdir(accounts, {mode:0o700});
+  await mkdir(uploads, {mode:0o700});
   await writeFile(join(library, `${title}.sfc`), 'test fixture');
   await writeFile(join(library, 'Pocket Trail.gba'), 'test fixture');
   await writeFile(join(library, 'Dense Notes.sfc'), 'test fixture');
   const fullLabel='<'.repeat(128), fullDeveloper='A'.repeat(256);
   await writeFile(metadata, JSON.stringify([
     {title, platform:'snes', description:'Follow the channel markers.\n\nExplore the coast at low tide.', platforms:['SNES','Game Boy Advance'], releases:[{label:'SNES · Japan', date:'1995-09-22'}], developer:'Lowtide Studio'},
+    {id:'harbor-usa', title:'Moon Harbor (USA)', platform:'snes', description:'North American release notes.', releases:[{label:'SNES · North America',date:'1996-02-16'}], developer:'Lowtide America'},
+    {id:'trail', title:'New Trail', platform:'gba', description:'Automatically populated trail notes.'},
     {title:'Dense Notes', platform:'snes', description:'<'.repeat(8192), developer:fullDeveloper, platforms:Array(32).fill(fullLabel), releases:Array(32).fill({label:fullLabel,date:'1995-09-22'})},
   ]));
   const listener = createServer().listen(0, '127.0.0.1');
@@ -44,7 +48,7 @@ try {
   const base = `http://${address}`;
   const start = async () => {
     processHandle = spawn(executable, ['-listen', address, '-library', library], {stdio:'inherit', env:{...process.env,
-      GAMES_AUTH_DIR:accounts, GAMES_METADATA_FILE:metadata, GAMES_DISABLE_COVERS:'0', GAMES_ALLOWED_HOST:'', GAMES_UPLOAD_DIR:'', GAMES_IMPORT_DIR:''}});
+      GAMES_AUTH_DIR:accounts, GAMES_METADATA_FILE:metadata, GAMES_DISABLE_COVERS:'0', GAMES_ALLOWED_HOST:'', GAMES_UPLOAD_DIR:uploads, GAMES_IMPORT_DIR:''}});
     for (let n=0; n<50; n++) {
       assert.equal(processHandle.exitCode, null);
       if (await fetch(base+'/healthz', {signal:AbortSignal.timeout(500)}).then(r=>r.ok,()=>false)) return;
@@ -169,10 +173,105 @@ try {
   const savedThumb=page.locator(`#games img[src="${custom}"]`);
   await savedThumb.waitFor();
   await entry.click();await page.locator(`#detail-cover img[src="${custom}"]`).waitFor();
+  await page.setViewportSize({width:1280,height:850});
+  await backdrop.waitFor();
+  const beforeIdentify = await backdrop.getAttribute('src');
+  const matchPicker = page.getByRole('dialog',{name:'Identify',exact:true});
+  const searchMatch = async () => {
+    await detailsMenu.click();await menu.getByRole('menuitem',{name:'Identify',exact:true}).click();
+    await matchPicker.getByRole('textbox',{name:'Search by title'}).fill('Moon America');
+    await matchPicker.getByRole('button',{name:'Search',exact:true}).click();
+    await matchPicker.getByRole('radio',{name:/Moon Harbor \(USA\)/}).check();
+  };
+  await searchMatch();assert.ok(await fit());
+  await matchPicker.getByRole('button',{name:'Cancel',exact:true}).click();
+  assert.ok(await focus(detailsMenu));
+  assert.match(await page.locator('#detail-description').textContent(),/channel markers/);
+  await searchMatch();
+  const revalidate = async () => {
+    const seen=Promise.withResolvers(), releaseCheck=Promise.withResolvers();
+    await page.route('**/api/v1/auth/session', async route => {
+      const response=await route.fetch();seen.resolve(response.status());
+      await releaseCheck.promise;await route.fulfill({response});
+    }, {times:1});
+    try {
+      await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+      assert.equal(await Promise.race([seen.promise,sleep(3500).then(()=>assert.fail('No session revalidation'))]),200);
+      await matchPicker.waitFor({state:'hidden'});
+      assert.equal(await page.locator('#private-shell').isVisible(),false);
+    } finally {releaseCheck.resolve();}
+    await page.locator('#private-shell').waitFor();
+  };
+  await revalidate();await matchPicker.waitFor();
+  assert.equal(await matchPicker.getByRole('textbox',{name:'Search by title'}).inputValue(),'Moon America');
+  assert.ok(await matchPicker.getByRole('radio',{name:/Moon Harbor \(USA\)/}).isChecked());
+  const matchCommitted=Promise.withResolvers(), dropMatchReply=Promise.withResolvers();
+  await page.route(`**${details}`, async route => {
+    const response=await route.fetch();matchCommitted.resolve(response.status());
+    await dropMatchReply.promise;await route.abort('failed');
+  },{times:1});
+  try {
+    await matchPicker.getByRole('button',{name:'Use this match',exact:true}).click();
+    assert.equal(await Promise.race([matchCommitted.promise,sleep(3500).then(()=>assert.fail('No match write reached the server'))]),200);
+    await revalidate();
+  } finally {dropMatchReply.resolve();}
+  await page.getByText('North American release notes.',{exact:true}).waitFor();
+  assert.equal(await page.locator('#detail-releases time').getAttribute('datetime'),'1996-02-16');
+  assert.equal(await backdrop.getAttribute('src'),beforeIdentify);
+  assert.equal(await cover.getAttribute('src'),custom);
+  assert.ok(await focus(detailsMenu));
+  assert.equal(await page.getByText(/Auto-identified|Selected manually/).count(),0);
+  await detailsMenu.click();await menu.getByRole('menuitem',{name:'Identify',exact:true}).click();
+  await matchPicker.getByRole('radio',{name:/Lowtide Studio/}).check();
+  const {sessionId}=await page.request.get(base+'/api/v1/auth/session').then(r=>r.json());
+  const headers={'X-Games-Request':'1','X-Games-Session':sessionId};
+  const {matches}=await page.request.get(`${base}${details}/matches?q=Moon`,{headers}).then(r=>r.json());
+  const originalID=matches.find(match=>match.title===title).id;
+  assert.equal((await page.request.put(base+details,{headers,data:{matchId:originalID}})).status(),200);
+  const savedMatches=join(accounts,'game-matches.json');
+  const backup=join(accounts,'game-matches-backup.json');
+  await rename(savedMatches,backup);
+  try {
+    await mkdir(savedMatches,{mode:0o700});
+    const failed=Promise.withResolvers();
+    await page.route(`**${details}`,async route=>{
+      const response=await route.fetch();failed.resolve(response.status());await route.abort('failed');
+    },{times:1});
+    await matchPicker.getByRole('button',{name:'Use this match',exact:true}).click();
+    assert.equal(await Promise.race([failed.promise,sleep(3500).then(()=>assert.fail('No blocked match write reached the server'))]),503);
+    await matchPicker.getByText('Could not confirm the match was saved. Try again.',{exact:true}).waitFor();
+    assert.equal(await page.locator('#detail-match').textContent(),'Moon Harbor (USA)');
+    await matchPicker.getByRole('button',{name:'Cancel',exact:true}).click();
+  } finally {
+    await rm(savedMatches,{recursive:true,force:true});await rename(backup,savedMatches);
+  }
+  assert.equal((await page.request.put(base+details,{headers,data:{matchId:'harbor-usa'}})).status(),200);
+  await page.reload();await page.getByText('North American release notes.',{exact:true}).waitFor();
+  await page.setViewportSize({width:360,height:700});
+  await page.getByRole('link',{name:'Add games',exact:true}).click();
+  await page.getByRole('button',{name:'Choose files',exact:true}).waitFor();
+  await page.locator('#upload-files').setInputFiles(['Moon Harbor (Rev 1).sfc','New Trail.gba','Unknown.sfc'].map(name => ({name, mimeType:'application/octet-stream', buffer:Buffer.from(name)})));
+  const rows = page.locator('#upload-rows li');
+  await rows.filter({hasText:'New Trail.gba'}).getByText('New Trail',{exact:true}).last().waitFor();
+  await rows.filter({hasText:'Unknown.sfc'}).getByText('No database match',{exact:true}).waitFor();
+  await page.getByRole('button',{name:'Identify Moon Harbor (Rev 1)',exact:true}).click();
+  await matchPicker.getByRole('textbox',{name:'Search by title'}).fill('Moon America');
+  await matchPicker.getByRole('button',{name:'Search',exact:true}).click();
+  await matchPicker.getByRole('radio',{name:/Moon Harbor \(USA\)/}).check();
+  await matchPicker.getByRole('button',{name:'Use this match',exact:true}).click();
+  await rows.getByText('Moon Harbor (USA)',{exact:true}).waitFor();
+  await page.getByRole('button',{name:'Upload 3 games',exact:true}).click();
+  await heading('3 games added').waitFor();
+  await page.getByRole('link',{name:'View library',exact:true}).click();
+  await page.getByRole('link',{name:'New Trail',exact:true}).click();
+  await page.getByText('Automatically populated trail notes.',{exact:true}).waitFor();
+  await back.click();
+  await page.getByRole('link',{name:'Moon Harbor (Rev 1)',exact:true}).click();
+  await page.getByText('North American release notes.',{exact:true}).waitFor();
   await page.getByRole('button',{name:'Sign out'}).click();await heading('Sign in').waitFor();
   assert.equal(await page.locator('#game-detail-title').textContent(),'');
   assert.equal(await backdrop.count(),0);assert.deepEqual(errors,[]);
-  console.log('Chromium PASS: dedicated game route, real metadata, faded automatic background, independent account-backed artwork, restart, keyboard and phone layout.');
+  console.log('Chromium PASS: dedicated details, real identify and upload, faded automatic background, independent account-backed artwork, restart, keyboard and phone layout.');
 } finally {
   await browser?.close();
   if (processHandle?.exitCode===null && processHandle.signalCode===null) {const exit=once(processHandle,'exit');processHandle.kill();await exit;}

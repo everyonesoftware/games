@@ -6,6 +6,7 @@ const errors = new Map([
   ['origin_not_allowed', 'Open Games Server directly over private HTTPS or on localhost.'],
   ['upload_limit', 'The selection exceeds the server’s upload limits.'],
   ['invalid_batch', 'The server rejected this batch. Check the files and try again.'],
+  ['invalid_match', 'A selected database match is no longer available. Clear it or choose a different match, then retry.'],
   ['upload_busy', 'Another upload is in progress. Try again when it finishes.'],
   ['storage_unavailable', 'Upload storage is unavailable. Ask the server operator to check it.'],
   ['library_unavailable', 'The library is unavailable. Nothing was added by this request.'],
@@ -52,7 +53,7 @@ function reviewRows(files, maxFileBytes) {
   return rows;
 }
 
-export function setupUpload({ $, platforms, getJSON, getAccount, workspaceSession, activeSession, unauthorized, banner, onImported }) {
+export function setupUpload({ $, platforms, getJSON, getAccount, workspaceSession, activeSession, unauthorized, banner, onImported, identifyPicker, privateRequest, readJSON }) {
   const fileInput = $('upload-files');
   const pick = $('pick-files');
   const drop = $('upload-drop');
@@ -73,6 +74,15 @@ export function setupUpload({ $, platforms, getJSON, getAccount, workspaceSessio
   const disabled = 'Uploads are disabled on this server. Ask the server operator to configure upload storage.';
 
   const selected = () => rows.filter((row) => row.include && row.platform && !row.issue);
+  const matchLookup = async (context, platform, title, cancel, q) => {
+    const params = new URLSearchParams({platform, title});
+    if (q !== undefined) params.set('q', q);
+    return readJSON(await privateRequest(context, `/api/v1/game-matches?${params}`, {cancel}), 300 << 10);
+  };
+  const clearRows = () => {
+    for (const row of rows) row.lookup?.abort();
+    rows = [];
+  };
   function updateSummary() {
     const games = selected();
     const files = games.flatMap((row) => row.files);
@@ -103,6 +113,59 @@ export function setupUpload({ $, platforms, getJSON, getAccount, workspaceSessio
       name.append(label, details, ...row.files.map((file) => element('small', file.name)));
       const status = element('span');
       status.className = 'upload-badge';
+      const match = element('div');
+      match.className = 'upload-match';
+      const matchText = element('div');
+      const identify = element('button', 'Identify');
+      const clear = element('button', 'Clear match');
+      identify.type = clear.type = 'button';
+      identify.setAttribute('aria-label', `Identify ${row.title}`);
+      match.append(matchText, identify, clear);
+      const updateMatch = () => {
+        match.hidden = !limits?.identify || !row.platform || Boolean(row.issue);
+        const resolved = row.match || row.preview?.suggested;
+        if (resolved) {
+          const releases = resolved.releases?.map(release => `${release.label} (${release.date.slice(0, 4)})`).join(', ');
+          matchText.replaceChildren(element('strong', resolved.title));
+          if (releases) matchText.append(element('small', releases));
+        } else matchText.textContent = row.preview?.ambiguous ? 'Multiple database matches' : row.preview ? 'No database match' :
+          row.lookupError ? 'Could not check the database' : 'Checking the database…';
+        clear.hidden = !row.match;
+      };
+      async function preview() {
+        row.lookup?.abort();
+        row.preview = undefined;
+        row.lookupError = false;
+        updateMatch();
+        if (match.hidden) return;
+        const lookup = row.lookup = new AbortController();
+        try {
+          const data = await matchLookup(draftContext, row.platform, row.title, lookup.signal);
+          if (lookup.signal.aborted) return;
+          row.preview = data;
+        } catch {
+          if (lookup.signal.aborted) return;
+          row.lookupError = true;
+        }
+        updateMatch();
+      }
+      identify.addEventListener('click', () => {
+        const context = workspaceSession();
+        const platform = row.platform;
+        if (!context || context !== draftContext || !visible() || !platform || busy) return;
+        const owns = () => activeSession(context) && !$('add-games').hidden && rows.includes(row) && row.platform === platform;
+        identifyPicker.open({title:row.title, platform:platforms.get(platform), trigger:identify,
+          owns,
+          active:() => owns() && workspaceSession() === context,
+          search:async (q, cancel) => {
+            const data = await matchLookup(context, platform, row.title, cancel, q);
+            return {...data, current:row.match?.id ?? data.current};
+          },
+          save: async entry => entry,
+          applied: entry => { row.match = entry; updateMatch(); },
+        });
+      });
+      clear.addEventListener('click', () => {row.match = undefined; updateMatch(); focus(identify);});
       const updateRow = () => {
         choice.disabled = Boolean(row.issue || !row.platform);
         choice.checked = Boolean(row.include && row.platform && !row.issue);
@@ -120,11 +183,14 @@ export function setupUpload({ $, platforms, getJSON, getAccount, workspaceSessio
         platformControl.addEventListener('change', () => {
           row.platform = platformControl.value;
           row.include = Boolean(row.platform);
+          row.match = undefined;
           updateRow();
+          void preview();
         });
       } else platformControl = element('span', platforms.get(row.platform) ?? '—');
-      li.append(name, platformControl, status);
+      li.append(name, platformControl, status, match);
       updateRow();
+      void preview();
       return li;
     }));
   }
@@ -134,13 +200,14 @@ export function setupUpload({ $, platforms, getJSON, getAccount, workspaceSessio
     if (!activeSession(draftContext) || $('add-games').hidden || checking || busy || !limits || !files.length) return;
     if (files.length > limits.maxFiles) {
       const clearedDraft = rows.length > 0;
-      rows = [];
+      clearRows();
       renderReview();
       notice(`${clearedDraft ? 'The previous selection was cleared. ' : ''}Choose at most ${limits.maxFiles} files per batch.`, true);
       return;
     }
     notice();
     result.hidden = true;
+    clearRows();
     rows = reviewRows(files, limits.maxFileBytes);
     renderReview();
     focus(reviewTitle);
@@ -192,7 +259,7 @@ export function setupUpload({ $, platforms, getJSON, getAccount, workspaceSessio
     notice();
     const games = selected();
     const payload = new FormData();
-    payload.append('manifest', JSON.stringify({games: games.map(({title, platform, files}) => ({title, platform, files: files.map((file) => file.name)}))}));
+    payload.append('manifest', JSON.stringify({games: games.map(({title, platform, files, match}) => ({title, platform, files: files.map((file) => file.name), matchId:match?.id}))}));
     for (const row of games) for (const file of row.files) payload.append('file', file);
     $('upload-controls').disabled = pick.disabled = true;
     submit.disabled = true;
@@ -219,7 +286,7 @@ export function setupUpload({ $, platforms, getJSON, getAccount, workspaceSessio
       items.replaceChildren(...data.added.map((g) => element('li', `${g.title} · ${platforms.get(g.platform)}`)));
       items.hidden = !data.added.length;
       result.hidden = false;
-      rows = [];
+      clearRows();
       renderReview();
       focus($('upload-result-title'));
       onImported();
@@ -242,7 +309,7 @@ export function setupUpload({ $, platforms, getJSON, getAccount, workspaceSessio
     transfer?.abort();
     transfer = limits = draftContext = undefined;
     checking = busy = false;
-    rows = [];
+    clearRows();
     fileInput.value = '';
     drop.hidden = review.hidden = result.hidden = $('upload-transfer').hidden = true;
     delete drop.dataset.active;

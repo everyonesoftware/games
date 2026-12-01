@@ -46,6 +46,7 @@ test('staging reloads the saved image before smoke, retries a reset, and records
       '/upload.js': 'console.log("uploads");',
       '/cover-picker.js': 'export {};',
       '/game-detail.js': 'export {};',
+      '/identify-picker.js': 'export {};',
       '/styles.css': 'body {}',
       '/favicon.svg': '<svg/>',
       '/api/v1/version': JSON.stringify({ version }),

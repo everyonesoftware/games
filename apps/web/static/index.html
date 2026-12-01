@@ -68,14 +68,13 @@
           </header>
           <div class="status notice" hidden><p id="detail-notice" role="status"></p><button type="button" aria-label="Dismiss artwork message">×</button></div>
           <div class="detail-body">
-            <section aria-labelledby="detail-about"><h2 id="detail-about">About this game</h2><p id="detail-description" class="muted"></p></section>
-            <aside class="panel detail-panel" aria-labelledby="detail-facts">
+            <section class="panel detail-panel" aria-labelledby="detail-facts">
               <header class="detail-facts-head"><h2 id="detail-facts">Game details</h2><div id="detail-actions" hidden>
                 <button id="detail-menu-button" type="button" aria-label="Game artwork actions" aria-haspopup="menu" aria-expanded="false" aria-controls="detail-menu"><svg aria-hidden="true" viewBox="0 0 24 24" fill="currentColor"><circle cx="5" cy="12" r="1.75"/><circle cx="12" cy="12" r="1.75"/><circle cx="19" cy="12" r="1.75"/></svg></button>
-                <div id="detail-menu" role="menu" aria-labelledby="detail-menu-button" hidden><button type="button" id="detail-edit-cover" role="menuitem" tabindex="-1">Change cover art</button><button type="button" id="detail-edit-background" role="menuitem" tabindex="-1">Change background</button></div>
+                <div id="detail-menu" role="menu" aria-labelledby="detail-menu-button" hidden><button type="button" id="detail-identify" role="menuitem" tabindex="-1" hidden>Identify</button><button type="button" id="detail-edit-cover" role="menuitem" tabindex="-1">Change cover art</button><button type="button" id="detail-edit-background" role="menuitem" tabindex="-1">Change background</button></div>
               </div></header>
-              <dl><dt>Platforms</dt><dd id="detail-platforms"></dd><dt>Release dates</dt><dd id="detail-releases"></dd><dt id="detail-developer-label" hidden>Developer</dt><dd id="detail-developer" hidden></dd></dl>
-            </aside>
+              <dl><dt id="detail-match-label" hidden>Database match</dt><dd id="detail-match" hidden></dd><dt>Platforms</dt><dd id="detail-platforms"></dd><dt>Release dates</dt><dd id="detail-releases"></dd><dt id="detail-developer-label" hidden>Developer</dt><dd id="detail-developer" hidden></dd><dt>About</dt><dd id="detail-description" class="muted"></dd></dl>
+            </section>
           </div>
         </div>
       </section>
@@ -142,6 +141,20 @@
         </div>
       </section>
     </main>
+    <dialog id="identify-picker" aria-labelledby="identify-title" aria-describedby="identify-game">
+      <div class="cover-dialog">
+        <header class="cover-header"><div><p class="eyebrow">GAME DATABASE</p><h2 id="identify-title">Identify</h2><p id="identify-game"></p></div><button id="identify-close" type="button" aria-label="Close Identify">×</button></header>
+        <div class="cover-body identify-body">
+          <form id="identify-search" class="cover-url-form">
+            <label for="identify-query">Search by title</label>
+            <div class="cover-url-row"><input id="identify-query" type="text" maxlength="960" autocomplete="off" required><button type="submit">Search</button></div>
+          </form>
+          <p id="identify-results-status" role="status"></p>
+          <fieldset id="identify-results"><legend class="cover-sr">Game matches</legend><div id="identify-options"></div></fieldset>
+        </div>
+        <footer class="cover-footer"><p id="identify-save-status" role="status"></p><div class="cover-actions"><button id="identify-cancel" type="button">Cancel</button><button id="identify-save" class="primary" type="button" disabled>Use this match</button></div></footer>
+      </div>
+    </dialog>
     <dialog id="cover-picker" aria-labelledby="cover-picker-title" aria-describedby="cover-picker-game">
       <div class="cover-dialog">
         <header class="cover-header">

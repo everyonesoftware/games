@@ -29,9 +29,10 @@ const maxCatalogBytes = 1 << 20
 var assets embed.FS
 
 type game struct {
-	ID       string `json:"id"`
-	Title    string `json:"title"`
-	Platform string `json:"platform"`
+	ID          string `json:"id"`
+	Title       string `json:"title"`
+	Platform    string `json:"platform"`
+	importMatch string
 }
 
 var platforms = map[string]string{".nes": "nes", ".sfc": "snes", ".smc": "snes", ".cue": "psx", ".chd": "psx", ".pbp": "psx", ".gba": "gba"}
@@ -96,7 +97,7 @@ func catalog(dir string, includeNES bool) ([]game, error) {
 			return nil, errors.New("library game limit exceeded")
 		}
 		hash := sha256.Sum256([]byte(name))
-		games = append(games, game{hex.EncodeToString(hash[:]), title, platform})
+		games = append(games, game{ID: hex.EncodeToString(hash[:]), Title: title, Platform: platform})
 	}
 	return games, nil
 }
@@ -174,16 +175,27 @@ func applicationWithStores(dir string, imports *importStore, covers *coverStore)
 	metadata := newGameMetadataStore(strings.TrimSpace(os.Getenv("GAMES_METADATA_FILE")), func() ([]game, error) {
 		return imports.readCatalog(dir, true)
 	})
+	metadata.loadMatches(accounts)
 	mux.HandleFunc("GET /api/v1/game-details/{id}", func(w http.ResponseWriter, r *http.Request) {
 		metadata.serve(w, r, accounts)
 	})
-	mux.HandleFunc("GET /api/v1/imports", imports.capabilities)
+	mux.HandleFunc("PUT /api/v1/game-details/{id}", func(w http.ResponseWriter, r *http.Request) {
+		metadata.serve(w, r, accounts)
+	})
+	mux.HandleFunc("GET /api/v1/game-details/{id}/matches", func(w http.ResponseWriter, r *http.Request) {
+		r.SetPathValue("action", "matches")
+		metadata.serve(w, r, accounts)
+	})
+	mux.HandleFunc("GET /api/v1/game-matches", metadata.previewImportMatch)
+	mux.HandleFunc("GET /api/v1/imports", func(w http.ResponseWriter, r *http.Request) {
+		imports.capabilities(w, metadata.database != nil)
+	})
 	mux.HandleFunc("POST /api/v1/imports", func(w http.ResponseWriter, r *http.Request) {
 		if !r.Context().Value(currentSessionKey{}).(sessionView).CanUpload {
 			apiFailure(w, http.StatusForbidden, "upload_forbidden")
 			return
 		}
-		imports.upload(w, r, dir, func(publish func() error) (bool, error) {
+		imports.upload(w, r, dir, metadata.validMatch, func(publish func() error) (bool, error) {
 			return accounts.publishImport(w, r, publish)
 		})
 	})
@@ -246,13 +258,14 @@ func applicationWithStores(dir string, imports *importStore, covers *coverStore)
 		sendJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 	})
 	for path, asset := range map[string][2]string{
-		"/{$}":             {"index.html", "text/html; charset=utf-8"},
-		"/app.js":          {"app.js", "text/javascript; charset=utf-8"},
-		"/upload.js":       {"upload.js", "text/javascript; charset=utf-8"},
-		"/cover-picker.js": {"cover-picker.js", "text/javascript; charset=utf-8"},
-		"/game-detail.js":  {"game-detail.js", "text/javascript; charset=utf-8"},
-		"/styles.css":      {"styles.css", "text/css; charset=utf-8"},
-		"/favicon.svg":     {"favicon.svg", "image/svg+xml"},
+		"/{$}":                {"index.html", "text/html; charset=utf-8"},
+		"/app.js":             {"app.js", "text/javascript; charset=utf-8"},
+		"/upload.js":          {"upload.js", "text/javascript; charset=utf-8"},
+		"/cover-picker.js":    {"cover-picker.js", "text/javascript; charset=utf-8"},
+		"/game-detail.js":     {"game-detail.js", "text/javascript; charset=utf-8"},
+		"/identify-picker.js": {"identify-picker.js", "text/javascript; charset=utf-8"},
+		"/styles.css":         {"styles.css", "text/css; charset=utf-8"},
+		"/favicon.svg":        {"favicon.svg", "image/svg+xml"},
 	} {
 		body, err := assets.ReadFile("static/" + asset[0])
 		if err != nil {

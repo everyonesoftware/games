@@ -68,11 +68,12 @@ The browser reviews up to 32 files, 1 GiB per file and 2 GiB per batch. It recog
 
 Game pages show the library platform by default. To supply descriptions, additional platforms, release dates, or developer names, set `GAMES_METADATA_FILE` to a UTF-8 JSON file readable by Games Server. For Docker, mount the file read-only, for example at `/metadata.json`, and set `GAMES_METADATA_FILE=/metadata.json` inside the container. Restart Games after editing or replacing the file.
 
-Use an array of entries keyed by the exact `title` and `platform` values in the catalog (`nes`, `snes`, `psx`, or `gba`). Everything besides those two keys is optional. The file must be at most 1 MiB. This example uses fictional data:
+Use an array of entries with `title` and `platform` (`nes`, `snes`, `psx`, or `gba`). Everything else is optional. Use distinct, stable `id` values for editions that share a title and platform. IDs use 1–80 ASCII letters, digits, underscores, or hyphens. Existing entries without IDs still work; changing their title or platform changes their derived ID. The file must be at most 1 MiB. This example uses fictional data:
 
 ```json
 [
   {
+    "id": "moon-harbor-snes-jp",
     "title": "Moon Harbor",
     "platform": "snes",
     "description": "Follow the last light along the coast.",
@@ -83,7 +84,9 @@ Use an array of entries keyed by the exact `title` and `platform` values in the 
 ]
 ```
 
-Absent entries show no description or release dates. An invalid or unreadable configured file leaves the library usable and reports that metadata is unavailable. Games does not look up descriptions or dates from an external service.
+An exact title and platform match takes precedence. If it isn't exact, Games can use a single untagged entry after dropping trailing revision or disc tags such as `(Rev 1)` or `(Disc 2)`. Games does not automatically substitute a differently tagged release. Ambiguous or unmatched games can still be imported. The search picker matches title, developer, and release terms within the game's platform. **Identify** is independent of the Libretro artwork lookup; game files, library identity, and artwork choices are unchanged.
+
+Accounts with upload permission can choose a match while reviewing an import, or later from **Game details → ⋯ → Identify**. An import-time choice is stored alongside the imported files, and a later choice is stored on the persistent accounts volume in `game-matches.json`. Both are shared across readers. Back up both volumes. If a selected record no longer exists or belongs to a different platform, Games falls back to another valid saved choice or automatic matching. An invalid metadata file doesn't prevent uploading without a match. Games does not fetch descriptions or dates from an external service.
 
 ## Release staging and smoke checks
 

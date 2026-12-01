@@ -46,11 +46,13 @@ type proposedGame struct {
 	Title    string   `json:"title"`
 	Platform string   `json:"platform"`
 	Files    []string `json:"files"`
+	MatchID  string   `json:"matchId,omitempty"`
 }
 
 type storedGame struct {
 	game
-	Files []string `json:"files"`
+	Files   []string `json:"files"`
+	MatchID string   `json:"matchId,omitempty"`
 }
 
 type importReceipt struct {
@@ -62,13 +64,14 @@ func (s *importStore) enabled() bool {
 	return s.dir != ""
 }
 
-func (s *importStore) capabilities(w http.ResponseWriter, _ *http.Request) {
+func (s *importStore) capabilities(w http.ResponseWriter, identify bool) {
 	sendJSON(w, http.StatusOK, struct {
 		Enabled      bool  `json:"enabled"`
 		MaxFiles     int   `json:"maxFiles"`
 		MaxFileBytes int64 `json:"maxFileBytes"`
 		MaxBytes     int64 `json:"maxBytes"`
-	}{s.enabled(), maxUploadFiles, maxUploadFileBytes, maxUploadBytes})
+		Identify     bool  `json:"identify,omitempty"`
+	}{s.enabled(), maxUploadFiles, maxUploadFileBytes, maxUploadBytes, identify})
 }
 
 func validImportTitle(title string) bool {
@@ -226,6 +229,7 @@ func (s *importStore) catalog(root *os.Root) ([]game, error) {
 				batchFiles[name] = true
 			}
 			seen[record.ID] = true
+			record.game.importMatch = record.MatchID
 			games = append(games, record.game)
 		}
 	}
@@ -281,7 +285,7 @@ func readUploadFailure(w http.ResponseWriter, err error) {
 	}
 }
 
-func (s *importStore) upload(w http.ResponseWriter, r *http.Request, looseDir string, publish func(func() error) (bool, error)) {
+func (s *importStore) upload(w http.ResponseWriter, r *http.Request, looseDir string, validMatch func(string, string) bool, publish func(func() error) (bool, error)) {
 	if !s.enabled() {
 		apiFailure(w, http.StatusServiceUnavailable, "uploads_disabled")
 		return
@@ -317,6 +321,12 @@ func (s *importStore) upload(w http.ResponseWriter, r *http.Request, looseDir st
 	if err != nil {
 		readUploadFailure(w, err)
 		return
+	}
+	for _, g := range proposed {
+		if g.MatchID != "" && !validMatch(g.MatchID, g.Platform) {
+			apiFailure(w, http.StatusBadRequest, "invalid_match")
+			return
+		}
 	}
 	root, err := os.OpenRoot(s.dir)
 	if err != nil {
@@ -379,8 +389,8 @@ func (s *importStore) upload(w http.ResponseWriter, r *http.Request, looseDir st
 			continue
 		}
 		known[gID] = true
-		item := game{gID, g.Title, g.Platform}
-		records = append(records, storedGame{item, files})
+		item := game{ID: gID, Title: g.Title, Platform: g.Platform}
+		records = append(records, storedGame{game: item, Files: files, MatchID: g.MatchID})
 		receipt.Added = append(receipt.Added, item)
 	}
 	if _, err := reader.NextRawPart(); err != io.EOF {

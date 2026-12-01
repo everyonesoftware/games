@@ -33,6 +33,8 @@ Select a game in the web library to see its cover, a faded gameplay background, 
 
 Open the **⋯** menu in **Game details** to change either image independently. Choose a suggestion, add or remove direct HTTPS image links, or restore **Automatic**. Saved choices belong to your Games account. Custom links load directly in your browser; use images you trust. Adding a link does not select it. Removing the selected link restores Automatic unless you choose another image before saving.
 
+With a [game metadata file](apps/web/README.md#game-metadata) configured, Games fills in details for clear title and platform matches. Review matches while adding games, or choose **Game details → ⋯ → Identify** to search and pick a different release later. Accounts that can upload games can change matches for the shared library. A match never changes the game file, assigned platform, or artwork preferences.
+
 ## Validate
 
 ```sh

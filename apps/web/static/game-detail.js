@@ -12,13 +12,18 @@ const dateFormat = new Intl.DateTimeFormat(undefined, {dateStyle: 'medium', time
 const maxMetadataPayload = 128 << 10;
 const text = (value, max) => typeof value === 'string' && value.length <= max && value.trim() ? value : '';
 
-export function setupGameDetail({$, platforms, activeSession, workspaceSession, privateRequest, readJSON, coverPicker, notice}) {
+export function setupGameDetail({$, platforms, activeSession, workspaceSession, privateRequest, readJSON, coverPicker, identifyPicker, notice}) {
   const menu = $('detail-menu');
   const trigger = $('detail-menu-button');
   const actions = $('detail-actions');
+  const identify = $('detail-identify');
   let view;
 
   function paintMetadata(data, game, state) {
+    const match = text(data?.matchedTitle, 960);
+    $('game-detail-title').textContent = match || game.title;
+    $('detail-match').textContent = match;
+    $('detail-match-label').hidden = $('detail-match').hidden = !match;
     const description = text(data?.description, 12000);
     $('detail-description').textContent = description || (state === 'loading' ? 'Loading game metadata…' :
       state === 'error' ? 'Game metadata is temporarily unavailable.' : 'No description available.');
@@ -49,6 +54,7 @@ export function setupGameDetail({$, platforms, activeSession, workspaceSession, 
   }
 
   const live = current => view === current && !current.controller.signal.aborted && activeSession(current.context);
+  const detailPath = id => `/api/v1/game-details/${encodeURIComponent(id)}`;
   function paintArt(current, kind, selected, enabled) {
     const old = current.art[kind];
     if (old?.selected === selected && old.enabled === enabled) return;
@@ -81,6 +87,7 @@ export function setupGameDetail({$, platforms, activeSession, workspaceSession, 
 
   function clear() {
     closeMenu();
+    if (view) identifyPicker.close();
     view?.controller.abort();
     view = undefined;
     notice();
@@ -90,6 +97,7 @@ export function setupGameDetail({$, platforms, activeSession, workspaceSession, 
     $('detail-cover').replaceChildren();
     $('detail-background').replaceChildren();
     $('detail-description').textContent = '';
+    $('detail-match').textContent = '';
     $('detail-platforms').textContent = '';
     $('detail-platform-tag').textContent = '';
     $('detail-releases').replaceChildren();
@@ -125,6 +133,7 @@ export function setupGameDetail({$, platforms, activeSession, workspaceSession, 
     const supported = artworkID(id);
     $('detail-edit-cover').hidden = !supported || !capabilities.coverEdit;
     $('detail-edit-background').hidden = !supported || !capabilities.backgroundEdit;
+    identify.hidden = true;
     actions.hidden = $('detail-edit-cover').hidden && $('detail-edit-background').hidden;
     paintMetadata(null, game, 'loading');
     if (focus || hadView) $('game-detail-title').focus({preventScroll: true});
@@ -139,9 +148,13 @@ export function setupGameDetail({$, platforms, activeSession, workspaceSession, 
     }
     void (async () => {
       try {
-        const response = await privateRequest(context, `/api/v1/game-details/${encodeURIComponent(id)}`, {cancel: signal});
+        const response = await privateRequest(context, `${detailPath(id)}?match=1`, {cancel: signal});
         const data = response.status === 404 ? null : await readJSON(response, maxMetadataPayload);
-        if (live(current)) paintMetadata(data, game);
+        if (live(current)) {
+          paintMetadata(data, game);
+          identify.hidden = response.headers.get('X-Games-Identify') !== '1';
+          actions.hidden = items().length === 0;
+        }
       } catch {
         if (live(current)) paintMetadata(null, game, 'error');
       }
@@ -184,6 +197,37 @@ export function setupGameDetail({$, platforms, activeSession, workspaceSession, 
   });
   actions.addEventListener('focusout', event => { if (!actions.contains(event.relatedTarget)) closeMenu(); });
   document.addEventListener('click', event => { if (!actions.contains(event.target)) closeMenu(); });
+  identify.addEventListener('click', () => {
+    const current = view;
+    if (!current || !live(current) || !workspaceSession() || identify.hidden) return;
+    const {context, game} = current;
+    const path = detailPath(game.id);
+    closeMenu(true);
+    identifyPicker.open({title: game.title, platform: platforms.get(game.platform), trigger,
+      owns: () => live(current),
+      active: () => live(current) && workspaceSession() === context,
+      search: async (terms, cancel) => readJSON(await privateRequest(context, `${path}/matches?${new URLSearchParams({q:terms})}`, {cancel}), 300 << 10),
+      save: async (match, cancel) => {
+        const operation = Array.from(crypto.getRandomValues(new Uint8Array(16)), byte => byte.toString(16).padStart(2,'0')).join('');
+        let response;
+        try {
+          response = await privateRequest(context, path, {method:'PUT', body:{matchId:match.id, operation}, cancel});
+          return await readJSON(response, maxMetadataPayload);
+        } catch (error) {
+          if ((response && !response.ok) || cancel.aborted || !live(current)) throw error;
+          // A lost response is confirmed only by this write's operation,
+          // not a previous selection of the same record.
+          const reply = await privateRequest(context, `${path}?match=1`, {cancel});
+          if (reply.headers.get('X-Games-Match-Id') !== match.id || reply.headers.get('X-Games-Match-Operation') !== operation) throw error;
+          return readJSON(reply, maxMetadataPayload);
+        }
+      },
+      applied: data => {
+        paintMetadata(data, game);
+        notice('Match updated. Game file and saves are unchanged.');
+      },
+    });
+  });
   for (const kind of ['cover', 'background']) {
     $(`detail-edit-${kind}`).addEventListener('click', () => {
       if (!view || !live(view)) return;

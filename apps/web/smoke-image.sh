@@ -106,7 +106,7 @@ file_status=$("${request[@]}" --output /dev/null --write-out '%{http_code}' "$ba
 expect "game file HTTP status" "$file_status" 404
 index=$("${request[@]}" --fail "$base/")
 [[ $index == *'<title>Games</title>'* ]] || { printf 'Missing Games page title.\n' >&2; exit 1; }
-for asset in app.js upload.js cover-picker.js game-detail.js styles.css favicon.svg; do
+for asset in app.js upload.js cover-picker.js game-detail.js identify-picker.js styles.css favicon.svg; do
   body=$("${request[@]}" --fail "$base/$asset")
   [[ -n $body ]] || { printf 'Empty asset: %s\n' "$asset" >&2; exit 1; }
 done
