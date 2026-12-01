@@ -20,6 +20,8 @@ import (
 
 const matchFile = "game-matches.json"
 const maxSavedMatches = maxGames * 4
+const maxSavedMatchBytes = 32 << 20
+const igdbSource = "IGDB"
 
 var metadataID = regexp.MustCompile(`^[A-Za-z0-9_-]{1,80}$`)
 var matchOperation = regexp.MustCompile(`^[a-f0-9]{32}$`)
@@ -119,16 +121,24 @@ type gameMatchStore struct {
 }
 
 type matchSelection struct {
-	ID        string `json:"matchId"`
-	Operation string `json:"operation,omitempty"`
+	ID        string        `json:"matchId"`
+	Operation string        `json:"operation,omitempty"`
+	Online    *igdbSnapshot `json:"igdb,omitempty"`
+}
+
+type igdbSnapshot struct {
+	Platform string      `json:"platform"`
+	Details  gameDetails `json:"details"`
 }
 
 func (m matchSelection) valid() bool {
-	return metadataID.MatchString(m.ID) && (m.Operation == "" || matchOperation.MatchString(m.Operation))
+	return metadataID.MatchString(m.ID) && (m.Operation == "" || matchOperation.MatchString(m.Operation)) &&
+		(m.Online == nil || validIGDBID(m.ID) && m.Online.Details.Source == igdbSource &&
+			validMetadataEntry(gameMetadataKey{m.Online.Platform, m.Online.Details.MatchedTitle}, m.Online.Details))
 }
 
 func (s *gameMetadataStore) loadMatches(accounts *accountStore) {
-	if s.database == nil || accounts == nil {
+	if accounts == nil {
 		return
 	}
 	root, err := accounts.openDirectory()
@@ -154,7 +164,7 @@ func readSavedMatches(root *os.Root) (map[string]matchSelection, error) {
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, nil
 	}
-	if err != nil || !info.Mode().IsRegular() || info.Mode().Perm() != 0600 || info.Size() > maxMetadataBytes*2 {
+	if err != nil || !info.Mode().IsRegular() || info.Mode().Perm() != 0600 || info.Size() > maxSavedMatchBytes {
 		return nil, errAccountConfig
 	}
 	f, err := root.Open(matchFile)
@@ -166,9 +176,9 @@ func readSavedMatches(root *os.Root) (map[string]matchSelection, error) {
 	if err != nil || !os.SameFile(info, opened) {
 		return nil, errAccountConfig
 	}
-	data, err := io.ReadAll(io.LimitReader(f, maxMetadataBytes*2+1))
+	data, err := io.ReadAll(io.LimitReader(f, maxSavedMatchBytes+1))
 	var saved map[string]matchSelection
-	if err != nil || len(data) > maxMetadataBytes*2 || !utf8.Valid(data) || json.Unmarshal(data, &saved) != nil || saved == nil || len(saved) > maxSavedMatches {
+	if err != nil || len(data) > maxSavedMatchBytes || !utf8.Valid(data) || json.Unmarshal(data, &saved) != nil || saved == nil || len(saved) > maxSavedMatches {
 		return nil, errAccountConfig
 	}
 	for gameID, selection := range saved {
@@ -180,14 +190,17 @@ func readSavedMatches(root *os.Root) (map[string]matchSelection, error) {
 }
 
 func (s *gameMetadataStore) matchedDetails(item game) (gameDetails, matchSelection) {
-	if s.database == nil {
-		return gameDetails{}, matchSelection{}
-	}
 	s.matches.mu.RLock()
 	selected := s.matches.saved[item.ID]
 	s.matches.mu.RUnlock()
+	if selected.Online != nil && selected.Online.Platform == item.Platform {
+		return selected.Online.Details, selected
+	}
+	if s.database == nil {
+		return gameDetails{}, matchSelection{}
+	}
 	for _, selection := range []matchSelection{selected, {ID: item.importMatch}} {
-		if record, ok := s.database.records[selection.ID]; ok && record.key.platform == item.Platform {
+		if record, ok := s.database.records[selection.ID]; selection.Online == nil && ok && record.key.platform == item.Platform {
 			data := record.details
 			data.MatchedTitle = record.key.title
 			return data, selection
@@ -208,8 +221,12 @@ type matchCandidate struct {
 	Releases  []gameRelease `json:"releases,omitempty"`
 }
 
-func (s *gameMetadataStore) searchMatches(w http.ResponseWriter, r *http.Request, item game) {
-	if s.database == nil {
+func (s *gameMetadataStore) identifyAvailable() bool {
+	return (s.database != nil || s.igdb != nil) && !s.matches.unavailable
+}
+
+func (s *gameMetadataStore) searchMatches(w http.ResponseWriter, r *http.Request, item game, online bool) {
+	if online && s.igdb == nil || !online && s.database == nil {
 		apiFailure(w, 503, "metadata_unavailable")
 		return
 	}
@@ -219,12 +236,28 @@ func (s *gameMetadataStore) searchMatches(w http.ResponseWriter, r *http.Request
 		return
 	}
 	_, current := s.matchedDetails(item)
-	result := matchResults{Current: current.ID, Matches: make([]matchCandidate, 0)}
-	s.database.search(item.Platform, query, &result)
+	result := matchResults{Matches: make([]matchCandidate, 0)}
+	if (current.Online != nil) == online {
+		result.Current = current.ID
+	}
+	if online {
+		records, more, err := s.igdb.search(r.Context(), item.Platform, query)
+		if err != nil {
+			apiFailure(w, http.StatusBadGateway, "igdb_unavailable")
+			return
+		}
+		result.Source, result.More = igdbSource, more
+		for _, record := range records {
+			result.Matches = append(result.Matches, record.summary())
+		}
+	} else {
+		s.database.search(item.Platform, query, &result)
+	}
 	sendJSON(w, 200, result)
 }
 
 type matchResults struct {
+	Source    string           `json:"source,omitempty"`
 	Current   string           `json:"current"`
 	Matches   []matchCandidate `json:"matches"`
 	More      bool             `json:"more"`
@@ -316,17 +349,49 @@ func (s *gameMetadataStore) saveMatch(w http.ResponseWriter, r *http.Request, ac
 		apiFailure(w, 403, "upload_forbidden")
 		return
 	}
-	if s.database == nil || s.matches.unavailable {
+	if !s.identifyAvailable() {
 		apiFailure(w, 503, "metadata_unavailable")
 		return
 	}
-	var input matchSelection
-	if !readAuthJSON(w, r, &input) {
+	var request struct {
+		ID        string `json:"matchId"`
+		Operation string `json:"operation,omitempty"`
+		Source    string `json:"source,omitempty"`
+	}
+	if !readAuthJSON(w, r, &request) {
 		apiFailure(w, 400, "invalid_request")
 		return
 	}
-	record, ok := s.database.records[input.ID]
-	if !ok || !input.valid() || record.key.platform != item.Platform || !metadataGameID.MatchString(item.ID) {
+	input := matchSelection{ID: request.ID, Operation: request.Operation}
+	if !input.valid() || !metadataGameID.MatchString(item.ID) || (request.Source != "" && request.Source != igdbSource) {
+		apiFailure(w, 400, "invalid_match")
+		return
+	}
+	var record metadataRecord
+	if request.Source == igdbSource {
+		if s.igdb == nil {
+			apiFailure(w, 503, "metadata_unavailable")
+			return
+		}
+		if !validIGDBID(input.ID) {
+			apiFailure(w, 400, "invalid_match")
+			return
+		}
+		var err error
+		record, err = s.igdb.lookup(r.Context(), item.Platform, input.ID)
+		if err != nil {
+			apiFailure(w, http.StatusBadGateway, "igdb_unavailable")
+			return
+		}
+		if record.ID != "" {
+			record.details.MatchedTitle = record.key.title
+			record.details.Source = igdbSource
+			input.Online = &igdbSnapshot{Platform: record.key.platform, Details: record.details}
+		}
+	} else if s.database != nil {
+		record = s.database.records[input.ID]
+	}
+	if record.ID != input.ID || record.key.platform != item.Platform || !input.valid() {
 		apiFailure(w, 400, "invalid_match")
 		return
 	}
@@ -348,7 +413,7 @@ func (s *gameMetadataStore) saveMatch(w http.ResponseWriter, r *http.Request, ac
 		return
 	}
 	data, err := json.Marshal(next)
-	if err != nil {
+	if err != nil || len(data) > maxSavedMatchBytes {
 		apiFailure(w, 503, "match_storage_unavailable")
 		return
 	}

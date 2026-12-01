@@ -27,6 +27,7 @@ const (
 
 type gameDetails struct {
 	MatchedTitle string        `json:"matchedTitle,omitempty"`
+	Source       string        `json:"source,omitempty"`
 	Description  string        `json:"description,omitempty"`
 	Platforms    []string      `json:"platforms,omitempty"`
 	Releases     []gameRelease `json:"releases,omitempty"`
@@ -45,6 +46,7 @@ type gameMetadataKey struct {
 
 type gameMetadataStore struct {
 	database       *metadataDatabase
+	igdb           *igdbClient
 	matches        gameMatchStore
 	unavailable    bool
 	initialCatalog func() ([]game, error)
@@ -242,25 +244,40 @@ func (s *gameMetadataStore) serve(w http.ResponseWriter, r *http.Request, accoun
 		apiFailure(w, http.StatusNotFound, "game_not_found")
 		return
 	}
-	if s.unavailable {
-		apiFailure(w, http.StatusServiceUnavailable, "metadata_unavailable")
-		return
-	}
 	if r.Method == http.MethodPut {
 		s.saveMatch(w, r, accounts, account, item)
 		return
 	}
 	if r.PathValue("action") == "matches" {
-		s.searchMatches(w, r, item)
+		source := r.URL.Query().Get("source")
+		if source != "" && source != igdbSource {
+			apiFailure(w, http.StatusBadRequest, "invalid_source")
+			return
+		}
+		if source == igdbSource && !account.CanUpload {
+			apiFailure(w, http.StatusForbidden, "upload_forbidden")
+			return
+		}
+		s.searchMatches(w, r, item, source == igdbSource)
 		return
 	}
 
-	if s.database != nil && account.CanUpload && !s.matches.unavailable {
-		w.Header().Set("X-Games-Identify", "1")
-	}
 	detail, match := s.matchedDetails(item)
+	if s.unavailable && s.igdb == nil && match.Online == nil {
+		apiFailure(w, http.StatusServiceUnavailable, "metadata_unavailable")
+		return
+	}
+	if s.identifyAvailable() && account.CanUpload {
+		w.Header().Set("X-Games-Identify", "1")
+		if s.igdb != nil {
+			w.Header().Set("X-Games-Identify-Source", igdbSource)
+		}
+	}
 	if match.ID != "" && r.URL.Query().Get("match") == "1" {
 		w.Header().Set("X-Games-Match-Id", match.ID)
+		if match.Online != nil {
+			w.Header().Set("X-Games-Match-Source", igdbSource)
+		}
 		if match.Operation != "" {
 			w.Header().Set("X-Games-Match-Operation", match.Operation)
 		}

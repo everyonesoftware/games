@@ -48,7 +48,8 @@ try {
   const base = `http://${address}`;
   const start = async () => {
     processHandle = spawn(executable, ['-listen', address, '-library', library], {stdio:'inherit', env:{...process.env,
-      GAMES_AUTH_DIR:accounts, GAMES_METADATA_FILE:metadata, GAMES_DISABLE_COVERS:'0', GAMES_ALLOWED_HOST:'', GAMES_UPLOAD_DIR:uploads, GAMES_IMPORT_DIR:''}});
+      GAMES_AUTH_DIR:accounts, GAMES_METADATA_FILE:metadata, GAMES_IGDB_CLIENT_ID:'', GAMES_IGDB_CLIENT_SECRET:'',
+      GAMES_DISABLE_COVERS:'0', GAMES_ALLOWED_HOST:'', GAMES_UPLOAD_DIR:uploads, GAMES_IMPORT_DIR:''}});
     for (let n=0; n<50; n++) {
       assert.equal(processHandle.exitCode, null);
       if (await fetch(base+'/healthz', {signal:AbortSignal.timeout(500)}).then(r=>r.ok,()=>false)) return;

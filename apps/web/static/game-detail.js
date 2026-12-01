@@ -23,6 +23,7 @@ export function setupGameDetail({$, platforms, activeSession, workspaceSession, 
     const match = text(data?.matchedTitle, 960);
     $('game-detail-title').textContent = match || game.title;
     $('detail-match').textContent = match;
+    $('detail-match-label').textContent = data?.source === 'IGDB' ? 'IGDB match' : 'Database match';
     $('detail-match-label').hidden = $('detail-match').hidden = !match;
     const description = text(data?.description, 12000);
     $('detail-description').textContent = description || (state === 'loading' ? 'Loading game metadata…' :
@@ -152,6 +153,7 @@ export function setupGameDetail({$, platforms, activeSession, workspaceSession, 
         const data = response.status === 404 ? null : await readJSON(response, maxMetadataPayload);
         if (live(current)) {
           paintMetadata(data, game);
+          current.identifySource = response.headers.get('X-Games-Identify-Source') === 'IGDB' ? 'IGDB' : '';
           identify.hidden = response.headers.get('X-Games-Identify') !== '1';
           actions.hidden = items().length === 0;
         }
@@ -202,23 +204,31 @@ export function setupGameDetail({$, platforms, activeSession, workspaceSession, 
     if (!current || !live(current) || !workspaceSession() || identify.hidden) return;
     const {context, game} = current;
     const path = detailPath(game.id);
+    const source = current.identifySource;
     closeMenu(true);
     identifyPicker.open({title: game.title, platform: platforms.get(game.platform), trigger,
       owns: () => live(current),
       active: () => live(current) && workspaceSession() === context,
-      search: async (terms, cancel) => readJSON(await privateRequest(context, `${path}/matches?${new URLSearchParams({q:terms})}`, {cancel}), 300 << 10),
+      search: async (terms, cancel) => {
+        const params = new URLSearchParams({q:terms});
+        if (source) params.set('source', source);
+        return readJSON(await privateRequest(context, `${path}/matches?${params}`, {cancel}), 300 << 10);
+      },
       save: async (match, cancel) => {
         const operation = Array.from(crypto.getRandomValues(new Uint8Array(16)), byte => byte.toString(16).padStart(2,'0')).join('');
         let response;
         try {
-          response = await privateRequest(context, path, {method:'PUT', body:{matchId:match.id, operation}, cancel});
+          const body = {matchId:match.id, operation};
+          if (source) body.source = source;
+          response = await privateRequest(context, path, {method:'PUT', body, cancel});
           return await readJSON(response, maxMetadataPayload);
         } catch (error) {
           if ((response && !response.ok) || cancel.aborted || !live(current)) throw error;
           // A lost response is confirmed only by this write's operation,
           // not a previous selection of the same record.
           const reply = await privateRequest(context, `${path}?match=1`, {cancel});
-          if (reply.headers.get('X-Games-Match-Id') !== match.id || reply.headers.get('X-Games-Match-Operation') !== operation) throw error;
+          if (reply.headers.get('X-Games-Match-Id') !== match.id || reply.headers.get('X-Games-Match-Operation') !== operation ||
+              (reply.headers.get('X-Games-Match-Source') ?? '') !== source) throw error;
           return readJSON(reply, maxMetadataPayload);
         }
       },

@@ -69,7 +69,7 @@ export function setupIdentifyPicker({$}) {
     if (!terms) return;
     try {
       const signal = AbortSignal.any([draft.controller.signal, search.signal]);
-      const {current, matches, more} = await draft.search(terms, signal);
+      const {current, matches, more, source} = await draft.search(terms, signal);
       if (!stillSearching()) return;
       if (!Array.isArray(matches) || matches.length > 30) throw new Error('Invalid match results');
       for (const entry of matches) {
@@ -104,8 +104,9 @@ export function setupIdentifyPicker({$}) {
         options.append(label);
       }
       const count = options.childElementCount;
-      searchStatus.textContent = !count ? 'No matches. Try a shorter title or different search terms.' :
-        more ? `Showing ${count} matches. Narrow your search to see more specific results.` : `${count} ${count === 1 ? 'match' : 'matches'}`;
+      const attribution = source === 'IGDB' ? ' from IGDB' : '';
+      searchStatus.textContent = !count ? `No matches${attribution}. Try a shorter title or different search terms.` :
+        more ? `Showing ${count} matches${attribution}. Narrow your search to see more specific results.` : `${count} ${count === 1 ? 'match' : 'matches'}${attribution}`;
     } catch {
       if (stillSearching()) searchStatus.textContent = 'Could not search the game database. Try again.';
     }

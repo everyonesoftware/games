@@ -124,25 +124,37 @@ func apiFailure(w http.ResponseWriter, status int, code string) {
 }
 
 func application(dir string) http.Handler {
+	return applicationWithIGDBTransport(dir, nil)
+}
+
+func applicationWithIGDBTransport(dir string, transport http.RoundTripper) http.Handler {
 	uploadDir := strings.TrimSpace(os.Getenv("GAMES_UPLOAD_DIR"))
 	if uploadDir == "" {
 		uploadDir = strings.TrimSpace(os.Getenv("GAMES_IMPORT_DIR"))
 	}
-	return applicationWithImportStore(dir, &importStore{
+	return applicationWithImportStoreAndTransport(dir, &importStore{
 		dir:      uploadDir,
 		syncRoot: func(root *os.Root) error { return syncImportDir(root, ".") },
-	})
+	}, transport)
 }
 
 func applicationWithImportStore(dir string, imports *importStore) http.Handler {
+	return applicationWithImportStoreAndTransport(dir, imports, nil)
+}
+
+func applicationWithImportStoreAndTransport(dir string, imports *importStore, transport http.RoundTripper) http.Handler {
 	var covers *coverStore
 	if os.Getenv("GAMES_DISABLE_COVERS") != "1" {
 		covers = newCoverStore()
 	}
-	return applicationWithStores(dir, imports, covers)
+	return applicationWithStoreTransport(dir, imports, covers, transport)
 }
 
 func applicationWithStores(dir string, imports *importStore, covers *coverStore) http.Handler {
+	return applicationWithStoreTransport(dir, imports, covers, nil)
+}
+
+func applicationWithStoreTransport(dir string, imports *importStore, covers *coverStore, transport http.RoundTripper) http.Handler {
 	configuredHost := strings.TrimSpace(os.Getenv("GAMES_ALLOWED_HOST"))
 	allowSetup := configuredHost == "" || os.Getenv("GAMES_ALLOW_REMOTE_SETUP") == "1"
 	accounts, err := openAccountStore(strings.TrimSpace(os.Getenv("GAMES_AUTH_DIR")), dir, imports.dir)
@@ -175,6 +187,12 @@ func applicationWithStores(dir string, imports *importStore, covers *coverStore)
 	metadata := newGameMetadataStore(strings.TrimSpace(os.Getenv("GAMES_METADATA_FILE")), func() ([]game, error) {
 		return imports.readCatalog(dir, true)
 	})
+	clientID := strings.TrimSpace(os.Getenv("GAMES_IGDB_CLIENT_ID"))
+	clientSecret := strings.TrimSpace(os.Getenv("GAMES_IGDB_CLIENT_SECRET"))
+	if (clientID == "") != (clientSecret == "") {
+		log.Print("Games IGDB disabled: set both GAMES_IGDB_CLIENT_ID and GAMES_IGDB_CLIENT_SECRET")
+	}
+	metadata.igdb = newIGDBClient(clientID, clientSecret, transport)
 	metadata.loadMatches(accounts)
 	mux.HandleFunc("GET /api/v1/game-details/{id}", func(w http.ResponseWriter, r *http.Request) {
 		metadata.serve(w, r, accounts)

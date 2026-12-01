@@ -66,6 +66,16 @@ The browser reviews up to 32 files, 1 GiB per file and 2 GiB per batch. It recog
 
 ## Game metadata
 
+### Search IGDB (recommended)
+
+1. Register a **Confidential** application in the Twitch Developer Console. Copy its Client ID and generate a Client Secret.
+2. Set `GAMES_IGDB_CLIENT_ID` and `GAMES_IGDB_CLIENT_SECRET` on the Games container. If you use the repository's Docker Compose file, supply both as private Compose variables. With another stack, add them to the `games` service's environment. Don't commit the secret or put it in browser settings.
+3. Recreate the container. Sign in to Games with an account that can upload, open a game, and choose **Game details → ⋯ → Identify**. Search, choose a match on the game's platform, and confirm.
+
+No Twitch sign-in or JSON file is required for players. Opening **Identify** searches IGDB with the game's library title and platform; editing the search sends the new terms instead. Confirming a match looks up the selected IGDB ID. Games does not send ROM files. It saves the selected ID and game details on the accounts volume, so saved details still work offline. This does not change the game file or artwork. IGDB is used for Game Details only; import suggestions still use the optional local catalog below.
+
+### Optional local catalog
+
 Game pages show the library platform by default. To supply descriptions, additional platforms, release dates, or developer names, set `GAMES_METADATA_FILE` to a UTF-8 JSON file readable by Games Server. For Docker, mount the file read-only, for example at `/metadata.json`, and set `GAMES_METADATA_FILE=/metadata.json` inside the container. Restart Games after editing or replacing the file.
 
 Use an array of entries with `title` and `platform` (`nes`, `snes`, `psx`, or `gba`). Everything else is optional. Use distinct, stable `id` values for editions that share a title and platform. IDs use 1–80 ASCII letters, digits, underscores, or hyphens. Existing entries without IDs still work; changing their title or platform changes their derived ID. The file must be at most 1 MiB. This example uses fictional data:
@@ -86,7 +96,7 @@ Use an array of entries with `title` and `platform` (`nes`, `snes`, `psx`, or `g
 
 An exact title and platform match takes precedence. If it isn't exact, Games can use a single untagged entry after dropping trailing revision or disc tags such as `(Rev 1)` or `(Disc 2)`. Games does not automatically substitute a differently tagged release. Ambiguous or unmatched games can still be imported. The search picker matches title, developer, and release terms within the game's platform. **Identify** is independent of the Libretro artwork lookup; game files, library identity, and artwork choices are unchanged.
 
-Accounts with upload permission can choose a match while reviewing an import, or later from **Game details → ⋯ → Identify**. An import-time choice is stored alongside the imported files, and a later choice is stored on the persistent accounts volume in `game-matches.json`. Both are shared across readers. Back up both volumes. If a selected record no longer exists or belongs to a different platform, Games falls back to another valid saved choice or automatic matching. An invalid metadata file doesn't prevent uploading without a match. Games does not fetch descriptions or dates from an external service.
+Accounts with upload permission can choose a local match while reviewing an import, or later from **Game details → ⋯ → Identify** when IGDB isn't configured. An import-time choice is stored alongside the imported files, and a later choice is stored on the persistent accounts volume in `game-matches.json`. Both are shared across readers. Back up both volumes. If a selected local record no longer exists or belongs to a different platform, Games falls back to another valid saved choice or automatic matching. An invalid metadata file doesn't prevent uploading without a match or searching a configured IGDB connection.
 
 ## Release staging and smoke checks
 
