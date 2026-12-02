@@ -124,21 +124,27 @@
           <div class="status notice" hidden><p id="update-status" role="status"></p><button type="button" aria-label="Dismiss update message">×</button></div>
         </div>
         <section id="igdb-panel" class="panel" aria-labelledby="igdb-title" hidden>
-          <h2 id="igdb-title" tabindex="-1">IGDB</h2>
-          <p class="muted">Use Twitch application credentials to enable IGDB game identification. Credentials saved here override credentials set in the server environment.</p>
-          <p id="igdb-status" role="status">Checking IGDB configuration…</p>
-          <form id="igdb-form" class="stack" method="post" autocomplete="off">
-            <fieldset id="igdb-controls" class="stack" disabled>
-              <legend>Connection credentials</legend>
+          <div class="heading igdb-heading">
+            <div class="igdb-summary">
+              <h2 id="igdb-title" tabindex="-1">IGDB</h2>
+              <div class="igdb-state">
+                <span id="igdb-status" role="status">Checking…</span>
+                <button id="igdb-refresh" type="button" aria-label="Refresh IGDB status" title="Refresh IGDB status" aria-disabled="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 7v5h-5M20 12a8 8 0 1 0-2.3 5.7"/></svg></button>
+              </div>
+            </div>
+            <a href="https://dev.twitch.tv/console/apps" target="_blank" rel="noopener noreferrer">Twitch Dev Console <span aria-hidden="true">↗</span></a>
+          </div>
+          <form id="igdb-form" method="post" autocomplete="off">
+            <fieldset id="igdb-controls" aria-label="Connection credentials" disabled>
               <label>Client ID<input id="igdb-client-id" autocomplete="off" required></label>
               <label>Client Secret<input id="igdb-client-secret" type="password" autocomplete="off" required></label>
-              <button id="igdb-save" class="primary" type="submit">Save connection</button>
+              <div class="igdb-actions">
+                <button id="igdb-save" class="primary" type="submit" disabled>Save</button>
+                <button id="igdb-disconnect" type="button" hidden>Disconnect</button>
+              </div>
             </fieldset>
           </form>
-          <div class="igdb-actions">
-            <button id="igdb-refresh" type="button" disabled>Refresh IGDB status</button>
-            <button id="igdb-disconnect" type="button" hidden>Disconnect</button>
-          </div>
+          <small class="igdb-help muted">Saved credentials override server settings.</small>
           <div class="status notice" hidden><p id="igdb-notice" role="status"></p><button type="button" aria-label="Dismiss IGDB message">×</button></div>
         </section>
         <div id="accounts-panel" class="panel" hidden>

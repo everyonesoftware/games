@@ -210,7 +210,30 @@ body:has(#cover-picker[open], #identify-picker[open]) { overflow: hidden; }
 .upload-badge { justify-self: start; font-size: .82rem; color: var(--muted); }
 .upload-badge[data-warning=true] { color: var(--warning); }
 
-.upload-actions, .igdb-actions { display: flex; flex-wrap: wrap; align-items: center; gap: .75rem; margin-top: 1rem; }
+.upload-actions { display: flex; flex-wrap: wrap; align-items: center; gap: .75rem; margin-top: 1rem; }
+#igdb-panel { padding: .65rem .85rem; }
+.igdb-heading { gap: 0 .75rem; }
+.igdb-summary, .igdb-state, .igdb-actions { display: flex; align-items: center; }
+.igdb-summary, .igdb-actions { flex-wrap: wrap; gap: .4rem .65rem; }
+.igdb-state { gap: .15rem; }
+#igdb-status { display: inline-flex; align-items: center; gap: .35rem; font-size: .82rem; color: var(--muted); }
+#igdb-status::before { content: ''; width: .4rem; height: .4rem; border-radius: 50%; background: currentColor; }
+#igdb-status[data-state=connected] { color: var(--accent); }
+#igdb-status[data-state=disconnected] { color: var(--warning); }
+#igdb-refresh { display: grid; place-items: center; width: 2.75rem; flex: none; padding: 0; background: transparent; border-color: transparent; color: var(--muted); }
+#igdb-refresh:hover { border-color: var(--line); color: var(--accent); }
+#igdb-refresh[aria-disabled=true] { cursor: progress; }
+#igdb-refresh svg { width: 1.125rem; height: 1.125rem; }
+.igdb-heading a { display: inline-flex; align-items: center; gap: .25rem; min-height: 2.75rem; font-size: .875rem; color: var(--accent); text-underline-offset: .18em; }
+#igdb-controls { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)) auto; gap: .55rem; align-items: end; }
+#igdb-controls label { display: grid; gap: .2rem; font-size: .85rem; color: var(--muted); }
+#igdb-controls input { width: 100%; min-width: 0; font-size: 1rem; }
+.igdb-help { display: block; margin-block-start: .5rem; }
+#igdb-panel .notice { margin-block-start: .5rem; }
+@media (max-width: 53rem) {
+  .igdb-actions { grid-column: 1 / -1; }
+  #igdb-controls { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
 .upload-actions p { margin: 0; }
 button.primary { background: var(--accent); color: #17241b; font-weight: 700; }
 .notice { display: flex; gap: .75rem; align-items: center; justify-content: space-between; }
