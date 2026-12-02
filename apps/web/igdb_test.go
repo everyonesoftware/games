@@ -45,7 +45,7 @@ func TestIGDBSearchProtocolAndPlatformFilter(t *testing.T) {
 				t.Fatal("missing IGDB app authentication")
 			}
 			body, err := io.ReadAll(r.Body)
-			if err != nil || !strings.Contains(string(body), `search "l été fields id";`) || !strings.Contains(string(body), "where platforms = (19);") || !strings.Contains(string(body), "limit 31;") {
+			if err != nil || !strings.Contains(string(body), `search "l été fields id";`) || !strings.Contains(string(body), "where platforms = (19,58);") || !strings.Contains(string(body), "limit 31;") {
 				t.Fatalf("unexpected search body: %s", body)
 			}
 			return igdbFixtureResponse(200, `[
@@ -286,8 +286,12 @@ func TestIGDBLookupConfirmsIDAndPlatform(t *testing.T) {
 		name, platform, platformID, response string
 		want                                 bool
 	}{
-		{"NES", "nes", "18", `[{"id":45,"name":"Moon Harbor","platforms":[18]}]`, true},
-		{"SNES", "snes", "19", `[{"id":45,"name":"Moon Harbor","platforms":[{"id":19}]}]`, true},
+		{"NES", "nes", "18,99", `[{"id":45,"name":"Moon Harbor","platforms":[18]}]`, true},
+		{"Famicom", "nes", "18,99", `[{"id":45,"name":"Moon Harbor","platforms":[99]}]`, true},
+		{"Famicom Disk System only", "nes", "18,99", `[{"id":45,"name":"Disk game","platforms":[51]}]`, false},
+		{"SNES", "snes", "19,58", `[{"id":45,"name":"Moon Harbor","platforms":[{"id":19}]}]`, true},
+		{"Super Famicom", "snes", "19,58", `[{"id":45,"name":"Bahamut Lagoon","platforms":[58]}]`, true},
+		{"SNES wrong platform", "snes", "19,58", `[{"id":45,"name":"Wii only","platforms":[5]}]`, false},
 		{"PSX wrong ID", "psx", "7", `[{"id":46,"name":"Wrong ID","platforms":[7]}]`, false},
 		{"GBA wrong platform", "gba", "24", `[{"id":45,"name":"Wrong platform","platforms":[19]}]`, false},
 		{"Missing", "gba", "24", `[]`, false},

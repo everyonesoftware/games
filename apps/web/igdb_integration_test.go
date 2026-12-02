@@ -66,13 +66,13 @@ func TestIGDBOnlineSearchAndOfflineReadback(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if !strings.Contains(string(body), "18") {
-				t.Fatalf("NES platform filter missing: %s", body)
+			if !strings.Contains(string(body), "platforms = (18,99);") {
+				t.Fatalf("NES and Famicom platform filter missing: %s", body)
 			}
 			if strings.Contains(string(body), "id = 52") {
 				answer = `[{"id":52,"name":"Wrong platform","platforms":[19]}]`
 			} else {
-				answer = `[{"id":51,"name":"Moon Harbor Online","summary":"IGDB description.","platforms":[18]}]`
+				answer = `[{"id":51,"name":"Moon Harbor Online","summary":"IGDB description.","platforms":[99]}]`
 			}
 		default:
 			t.Fatalf("unexpected upstream destination: %s%s", r.URL.Host, r.URL.Path)
@@ -125,6 +125,58 @@ func TestIGDBOnlineSearchAndOfflineReadback(t *testing.T) {
 	check(h, loginAccount(t, h, "reader", memberPassword))
 	if calls != before {
 		t.Fatal("offline readback unexpectedly reached IGDB")
+	}
+}
+
+func TestIGDBIdentifiesSuperFamicomROM(t *testing.T) {
+	authFixture(t)
+	t.Setenv("GAMES_METADATA_FILE", "")
+	t.Setenv("GAMES_IGDB_CLIENT_ID", "fixture-client")
+	t.Setenv("GAMES_IGDB_CLIENT_SECRET", "fixture-secret")
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "Bahamut Lagoon (J) [TEng1.3-Emu DeJap][h1].sfc"), nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	const match = `{"id":101,"name":"Bahamut Lagoon","platforms":[{"id":58,"name":"Super Famicom"},{"id":5,"name":"Wii"}]}`
+	transport := igdbIntegrationTransport(func(r *http.Request) (*http.Response, error) {
+		switch r.URL.String() {
+		case igdbTokenURL:
+			return igdbFixtureResponse(200, igdbFixtureToken), nil
+		case igdbGamesURL:
+			body, err := io.ReadAll(r.Body)
+			if err != nil {
+				t.Fatal(err)
+			}
+			switch {
+			case strings.Contains(string(body), `search "bahamut lagoon"; where platforms = (19,58);`):
+				return igdbFixtureResponse(200, `[`+match+`,{"id":102,"name":"Wii only","platforms":[5]}]`), nil
+			case strings.Contains(string(body), "where id = 101 & platforms = (19,58);"):
+				return igdbFixtureResponse(200, `[`+match+`]`), nil
+			}
+			return igdbFixtureResponse(200, `[]`), nil
+		default:
+			t.Fatalf("unexpected upstream: %s", r.URL.Host)
+			return nil, io.ErrUnexpectedEOF
+		}
+	})
+	h := applicationWithIGDBTransport(dir, transport)
+	admin := loginAccount(t, h, "fixture-admin", adminPassword)
+	games := readGameDetailsCatalog(t, h, admin)
+	if len(games) != 1 || games[0].Platform != "snes" {
+		t.Fatalf("expected one SNES catalog game: %+v", games)
+	}
+	path := "/game-details/" + games[0].ID
+	search := api(h, "GET", path+"/matches?q=Bahamut+Lagoon&source=IGDB", "", admin)
+	assertAPI(t, search, 200, "")
+	var results matchResults
+	if err := json.Unmarshal(search.Body.Bytes(), &results); err != nil || len(results.Matches) != 1 || results.Matches[0].ID != "igdb-101" {
+		t.Fatalf("expected only the Super Famicom match: %s", search.Body)
+	}
+	assertAPI(t, api(h, "PUT", path, `{"matchId":"igdb-101","source":"IGDB"}`, admin), 200, "")
+	detail := api(h, "GET", path+"?match=1", "", admin)
+	assertAPI(t, detail, 200, "")
+	if detail.Header().Get("X-Games-Match-Id") != "igdb-101" || !strings.Contains(detail.Body.String(), `"matchedTitle":"Bahamut Lagoon"`) {
+		t.Fatalf("unexpected saved match: %s", detail.Body)
 	}
 }
 

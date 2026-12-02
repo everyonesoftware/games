@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -55,24 +56,32 @@ func newIGDBClient(clientID, secret string, transport http.RoundTripper) *igdbCl
 	}
 }
 
-func igdbPlatform(platform string) int {
+func igdbPlatforms(platform string) []int {
 	switch platform {
 	case "nes":
-		return 18
+		return []int{18, 99} // IGDB lists NES and Family Computer separately.
 	case "snes":
-		return 19
+		return []int{19, 58} // IGDB lists SNES and Super Famicom separately.
 	case "psx":
-		return 7
+		return []int{7}
 	case "gba":
-		return 24
+		return []int{24}
 	default:
-		return 0
+		return nil
 	}
 }
 
+func igdbPlatformFilter(ids []int) string {
+	values := make([]string, len(ids))
+	for i, id := range ids {
+		values[i] = strconv.Itoa(id)
+	}
+	return "platforms = (" + strings.Join(values, ",") + ")"
+}
+
 func (c *igdbClient) search(ctx context.Context, platform, query string) ([]metadataRecord, bool, error) {
-	id := igdbPlatform(platform)
-	if id == 0 || !validSearchQuery(query) {
+	ids := igdbPlatforms(platform)
+	if len(ids) == 0 || !validSearchQuery(query) {
 		return nil, false, nil
 	}
 	// Use the local matcher's Unicode word characters only. Quotes, backslashes,
@@ -81,7 +90,7 @@ func (c *igdbClient) search(ctx context.Context, platform, query string) ([]meta
 	if !validSearchQuery(query) {
 		return nil, false, nil
 	}
-	body := igdbFields + fmt.Sprintf(`search "%s"; where platforms = (%d); limit %d;`, query, id, igdbSearchLimit+1)
+	body := igdbFields + fmt.Sprintf(`search "%s"; where %s; limit %d;`, query, igdbPlatformFilter(ids), igdbSearchLimit+1)
 	rows, err := c.games(ctx, body, igdbSearchLimit+1)
 	if err != nil {
 		return nil, false, err
@@ -89,7 +98,7 @@ func (c *igdbClient) search(ctx context.Context, platform, query string) ([]meta
 	matches := make([]metadataRecord, 0, len(rows))
 	seen := make(map[string]bool)
 	for _, row := range rows {
-		rec := row.record(platform, id)
+		rec := row.record(platform, ids)
 		if rec.ID == "" || seen[rec.ID] {
 			continue
 		}
@@ -163,7 +172,7 @@ func (p *igdbPlatformRef) UnmarshalJSON(data []byte) error {
 	return json.Unmarshal(data, &p.ID)
 }
 
-func (g igdbGame) record(platform string, platformID int) metadataRecord {
+func (g igdbGame) record(platform string, platformIDs []int) metadataRecord {
 	if g.ID <= 0 || !validMetadataText(g.Name, maxMetadataTitle, false) {
 		return metadataRecord{}
 	}
@@ -171,7 +180,7 @@ func (g igdbGame) record(platform string, platformID int) metadataRecord {
 	found := false
 	platformNames := make(map[int]string, maxMetadataList)
 	for _, p := range g.Platforms {
-		found = found || p.ID == platformID
+		found = found || slices.Contains(platformIDs, p.ID)
 		if p.ID > 0 && platformNames[p.ID] == "" && len(details.Platforms) < maxMetadataList && validMetadataText(p.Name, maxMetadataLabel, false) {
 			platformNames[p.ID] = p.Name
 			details.Platforms = append(details.Platforms, p.Name)
@@ -372,18 +381,18 @@ func (c *igdbClient) post(ctx context.Context, endpoint, contentType, body, toke
 }
 
 func (c *igdbClient) lookup(ctx context.Context, platform, id string) (metadataRecord, error) {
-	platformID := igdbPlatform(platform)
+	platformIDs := igdbPlatforms(platform)
 	gameID := parseIGDBID(id)
-	if platformID == 0 || gameID == 0 {
+	if len(platformIDs) == 0 || gameID == 0 {
 		return metadataRecord{}, nil
 	}
-	body := igdbFields + fmt.Sprintf("where id = %d & platforms = (%d); limit 1;", gameID, platformID)
+	body := igdbFields + fmt.Sprintf("where id = %d & %s; limit 1;", gameID, igdbPlatformFilter(platformIDs))
 	rows, err := c.games(ctx, body, 1)
 	if err != nil {
 		return metadataRecord{}, err
 	}
 	if len(rows) == 1 && rows[0].ID == gameID {
-		return rows[0].record(platform, platformID), nil
+		return rows[0].record(platform, platformIDs), nil
 	}
 	return metadataRecord{}, nil
 }
