@@ -283,6 +283,8 @@ try {
   await original.check();
   await matchPicker.getByRole('button',{name:'Use this match',exact:true}).click();
   await matchPicker.waitFor({state:'hidden'});
+  await page.locator('#detail-releases time[datetime="1987-12-18"]').waitFor();
+  assert.equal(await page.locator('#detail-notice').isVisible(), false, 'Saving a match does not open a notification panel');
   await page.reload();
   await page.locator('#detail-releases time[datetime="1987-12-18"]').waitFor();
   await page.setViewportSize({width:360,height:700});

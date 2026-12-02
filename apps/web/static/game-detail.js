@@ -233,10 +233,7 @@ export function setupGameDetail({$, platforms, activeSession, workspaceSession, 
           return readJSON(reply, maxMetadataPayload);
         }
       },
-      applied: data => {
-        paintMetadata(data, game);
-        notice('Match updated. Game file and saves are unchanged.');
-      },
+      applied: data => paintMetadata(data, game),
     });
   });
   for (const kind of ['cover', 'background']) {
