@@ -1,5 +1,10 @@
 const recordID = /^[A-Za-z0-9_-]{1,80}$/;
 const text = (value, max) => typeof value === 'string' && value.length <= max && value.trim() ? value : '';
+const validRelease = release => text(release?.label, 128) && typeof release.date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(release.date);
+const releaseLabel = release => release.label.replace(/^Family Computer(?= · |$)/i, 'Family Computer (Famicom)');
+
+// Up to 30 candidates with 32 release labels each, including JSON escaping.
+export const maxMatchPayload = 1 << 20;
 
 export function setupIdentifyPicker({$}) {
   const picker = $('identify-picker');
@@ -89,19 +94,41 @@ export function setupIdentifyPicker({$}) {
         });
         const description = document.createElement('span');
         const name = document.createElement('strong');
-        name.textContent = title;
+        const primary = validRelease(entry.primaryRelease) ? entry.primaryRelease : null;
+        name.textContent = primary ? `${title} (${primary.date.slice(0, 4)})` : title;
         description.append(name);
-        const info = [draft.platform, text(entry.developer, 256)];
-        for (const release of Array.isArray(entry.releases) ? entry.releases.slice(0, 3) : []) {
-          const label = text(release?.label, 128);
-          if (label && typeof release.date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(release.date)) info.push(`${label} (${release.date.slice(0, 4)})`);
+        if (entry.exactTitle === true) {
+          const exact = document.createElement('span');
+          exact.className = 'identify-exact-title';
+          exact.textContent = 'Exact title match';
+          description.append(exact);
         }
+        const info = [text(entry.developer, 256), primary ? releaseLabel(primary) : `No ${draft.platform} release date listed`];
         const meta = document.createElement('small');
         if (radio.disabled) info.push('Current match');
         meta.textContent = info.filter(Boolean).join(' · ');
         description.append(meta);
         label.append(radio, description);
-        options.append(label);
+        const option = document.createElement('div');
+        option.className = 'identify-candidate';
+        option.append(label);
+        const other = Array.isArray(entry.releases) ? entry.releases.slice(0, 32).filter(release =>
+          validRelease(release) && (release.label !== primary?.label || release.date !== primary?.date)) : [];
+        if (other.length) {
+          const disclosure = document.createElement('details');
+          const summary = document.createElement('summary');
+          summary.textContent = 'Other releases';
+          summary.setAttribute('aria-label', `Other releases for ${name.textContent}`);
+          const list = document.createElement('ul');
+          for (const release of other) {
+            const item = document.createElement('li');
+            item.textContent = `${releaseLabel(release)} (${release.date.slice(0, 4)})`;
+            list.append(item);
+          }
+          disclosure.append(summary, list);
+          option.append(disclosure);
+        }
+        options.append(option);
       }
       const count = options.childElementCount;
       const attribution = source === 'IGDB' ? ' from IGDB' : '';

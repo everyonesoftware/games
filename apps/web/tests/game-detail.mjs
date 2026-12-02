@@ -34,12 +34,20 @@ try {
   await writeFile(join(library, `${title}.sfc`), 'test fixture');
   await writeFile(join(library, 'Pocket Trail.gba'), 'test fixture');
   await writeFile(join(library, 'Dense Notes.sfc'), 'test fixture');
+  await writeFile(join(library, 'Final Fantasy 1.nes'), 'test fixture');
   const fullLabel='<'.repeat(128), fullDeveloper='A'.repeat(256);
   await writeFile(metadata, JSON.stringify([
     {title, platform:'snes', description:'Follow the channel markers.\n\nExplore the coast at low tide.', platforms:['SNES','Game Boy Advance'], releases:[{label:'SNES · Japan', date:'1995-09-22'}], developer:'Lowtide Studio'},
-    {id:'harbor-usa', title:'Moon Harbor (USA)', platform:'snes', description:'North American release notes.', releases:[{label:'SNES · North America',date:'1996-02-16'}], developer:'Lowtide America'},
+    {id:'harbor-usa', title:'Moon Harbor (USA)', platform:'snes', description:'North American release notes.', releases:[{label:'North America',date:'1996-02-16'}], developer:'Lowtide America'},
     {id:'trail', title:'New Trail', platform:'gba', description:'Automatically populated trail notes.'},
     {title:'Dense Notes', platform:'snes', description:'<'.repeat(8192), developer:fullDeveloper, platforms:Array(32).fill(fullLabel), releases:Array(32).fill({label:fullLabel,date:'1995-09-22'})},
+    {id:'fantasy-plus',title:'FINAL FANTASY ++',platform:'nes',releases:[{label:'NES · Worldwide',date:'2007-01-01'}]},
+    {id:'fantasy-original',title:'Final Fantasy',platform:'nes',developer:'Square',releases:[
+      {label:'Wii · Europe',date:'2010-05-07'}, {label:'Wii · Japan',date:'2009-05-26'}, {label:'Wii · Australia',date:'2010-05-07'},
+      {label:'Nintendo Entertainment System · North America',date:'1990-07-12'}, {label:'Family Computer · Japan',date:'1987-12-18'},
+    ]},
+    {id:'fantasy-edition',title:'Final Fantasy',platform:'nes',releases:[{label:'Worldwide',date:'1995-01-01'}]},
+    {id:'fantasy-undated',title:'Final Fantasy II',platform:'nes',releases:[{label:'Wii · Japan',date:'2009-06-16'}]},
   ]));
   const listener = createServer().listen(0, '127.0.0.1');
   await once(listener, 'listening');
@@ -248,6 +256,35 @@ try {
   }
   assert.equal((await page.request.put(base+details,{headers,data:{matchId:'harbor-usa'}})).status(),200);
   await page.reload();await page.getByText('North American release notes.',{exact:true}).waitFor();
+  await back.click();
+  await page.getByRole('link',{name:'Final Fantasy 1',exact:true}).click();
+  await detailsMenu.click();await menu.getByRole('menuitem',{name:'Identify',exact:true}).click();
+  await matchPicker.getByRole('textbox',{name:'Search by title'}).fill('final fantasy');
+  await matchPicker.getByRole('button',{name:'Search',exact:true}).click();
+  await matchPicker.getByText('4 matches',{exact:true}).waitFor();
+  const fantasyTitles = await matchPicker.locator('#identify-options strong').allTextContents();
+  assert.deepEqual(fantasyTitles.slice(0,2).sort(), ['Final Fantasy (1987)', 'Final Fantasy (1995)']);
+  assert.equal(fantasyTitles[2], 'FINAL FANTASY ++ (2007)');
+  const original = matchPicker.getByRole('radio',{name:/Final Fantasy \(1987\).*Square.*Famicom.*Japan/});
+  await original.waitFor();
+  assert.ok(await original.evaluate(radio => {
+    const row = radio.closest('label').getBoundingClientRect();
+    const scroll = radio.closest('.identify-body').getBoundingClientRect();
+    return row.top >= scroll.top && row.bottom <= scroll.bottom;
+  }), 'The 1987 result is visible without scrolling');
+  assert.equal(await matchPicker.getByText('Exact title match',{exact:true}).count(),2);
+  await matchPicker.getByRole('radio',{name:/Final Fantasy II.*No NES release date listed/}).waitFor();
+  const wiiEurope = matchPicker.getByText('Wii · Europe (2010)',{exact:true});
+  assert.equal(await wiiEurope.isVisible(),false);
+  await matchPicker.locator('summary[aria-label="Other releases for Final Fantasy (1987)"]').press('Enter');
+  assert.equal(await wiiEurope.isVisible(),true);
+  assert.equal(await matchPicker.getByRole('radio',{checked:true}).count(),0);
+  assert.equal(await matchPicker.getByRole('button',{name:'Use this match',exact:true}).isDisabled(),true);
+  await original.check();
+  await matchPicker.getByRole('button',{name:'Use this match',exact:true}).click();
+  await matchPicker.waitFor({state:'hidden'});
+  await page.reload();
+  await page.locator('#detail-releases time[datetime="1987-12-18"]').waitFor();
   await page.setViewportSize({width:360,height:700});
   await page.getByRole('link',{name:'Add games',exact:true}).click();
   await page.getByRole('button',{name:'Choose files',exact:true}).waitFor();
@@ -261,6 +298,7 @@ try {
   await matchPicker.getByRole('radio',{name:/Moon Harbor \(USA\)/}).check();
   await matchPicker.getByRole('button',{name:'Use this match',exact:true}).click();
   await rows.getByText('Moon Harbor (USA)',{exact:true}).waitFor();
+  await rows.getByText('North America (1996)',{exact:true}).waitFor();
   await page.getByRole('button',{name:'Upload 3 games',exact:true}).click();
   await heading('3 games added').waitFor();
   await page.getByRole('link',{name:'View library',exact:true}).click();

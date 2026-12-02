@@ -1,4 +1,5 @@
 import {loadCoverImage, preferenceOrder, readArtworkPreference} from './cover-picker.js';
+import {maxMatchPayload} from './identify-picker.js';
 
 export const gamePath = id => `#game/${encodeURIComponent(id)}`;
 export const routeGameID = () => {
@@ -212,7 +213,7 @@ export function setupGameDetail({$, platforms, activeSession, workspaceSession, 
       search: async (terms, cancel) => {
         const params = new URLSearchParams({q:terms});
         if (source) params.set('source', source);
-        return readJSON(await privateRequest(context, `${path}/matches?${params}`, {cancel}), 300 << 10);
+        return readJSON(await privateRequest(context, `${path}/matches?${params}`, {cancel}), maxMatchPayload);
       },
       save: async (match, cancel) => {
         const operation = Array.from(crypto.getRandomValues(new Uint8Array(16)), byte => byte.toString(16).padStart(2,'0')).join('');

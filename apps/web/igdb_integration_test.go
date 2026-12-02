@@ -71,6 +71,17 @@ func TestIGDBOnlineSearchAndOfflineReadback(t *testing.T) {
 			}
 			if strings.Contains(string(body), "id = 52") {
 				answer = `[{"id":52,"name":"Wrong platform","platforms":[19]}]`
+			} else if strings.Contains(string(body), `search "final fantasy"`) {
+				answer = `[
+					{"id":61,"name":"Final Fantasy ++","platforms":[18]},
+					{"id":62,"name":"Final Fantasy","platforms":[{"id":5,"name":"Wii"},{"id":18,"name":"Nintendo Entertainment System"},{"id":99,"name":"Family Computer"}],"release_dates":[
+						{"date":1273190400,"platform":5,"date_format":{"format":"YYYY-MM-DD"},"release_region":{"region":"Europe"}},
+						{"date":1243296000,"platform":5,"date_format":{"format":"YYYY-MM-DD"},"release_region":{"region":"Japan"}},
+						{"date":1273190400,"platform":5,"date_format":{"format":"YYYY-MM-DD"},"release_region":{"region":"Australia"}},
+						{"date":647740800,"platform":18,"date_format":{"format":"YYYY-MM-DD"}},
+						{"date":566784000,"platform":99,"date_format":{"format":"YYYY-MM-DD"},"release_region":{"region":"Japan"}}
+					]}
+				]`
 			} else {
 				answer = `[{"id":51,"name":"Moon Harbor Online","summary":"IGDB description.","platforms":[99]}]`
 			}
@@ -99,6 +110,14 @@ func TestIGDBOnlineSearchAndOfflineReadback(t *testing.T) {
 	var results matchResults
 	if err := json.Unmarshal(search.Body.Bytes(), &results); err != nil || results.Source != "IGDB" || len(results.Matches) != 1 || results.Matches[0].ID != "igdb-51" {
 		t.Fatalf("unexpected search results: %s", search.Body)
+	}
+	search = api(h, "GET", path+"/matches?q=Final+Fantasy&source=IGDB", "", admin)
+	assertAPI(t, search, 200, "")
+	if err := json.Unmarshal(search.Body.Bytes(), &results); err != nil || len(results.Matches) != 2 || results.Matches[0].ID != "igdb-62" ||
+		!results.Matches[0].ExactTitle || results.Matches[0].PrimaryRelease == nil ||
+		*results.Matches[0].PrimaryRelease != (gameRelease{Label: "Family Computer · Japan", Date: "1987-12-18"}) ||
+		len(results.Matches[0].Releases) != 5 || results.Matches[1].ExactTitle || results.Matches[1].PrimaryRelease != nil {
+		t.Fatalf("expected the exact-title Famicom release ahead of the fan version: %s", search.Body)
 	}
 	assertAPI(t, api(h, "GET", path, "", admin), 200, `{}`)
 	assertAPI(t, api(h, "PUT", path, `{"matchId":"igdb-51","igdb":{"platform":"nes"}}`, admin), 400, `{"error":"invalid_request"}`)

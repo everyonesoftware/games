@@ -29,10 +29,11 @@ var metadataGameID = regexp.MustCompile(`^(upload-)?[a-f0-9]{64}$`)
 var revisionSuffix = regexp.MustCompile(`(?i) \((?:rev|disc) [A-Za-z0-9.]+\)$`)
 
 type metadataRecord struct {
-	ID       string
-	key      gameMetadataKey
-	details  gameDetails
-	keywords string
+	ID             string
+	key            gameMetadataKey
+	details        gameDetails
+	keywords       string
+	primaryRelease *gameRelease // IGDB can identify compatible releases by platform ID.
 }
 
 type metadataDatabase struct {
@@ -215,10 +216,12 @@ func (s *gameMetadataStore) matchedDetails(item game) (gameDetails, matchSelecti
 }
 
 type matchCandidate struct {
-	ID        string        `json:"id"`
-	Title     string        `json:"title"`
-	Developer string        `json:"developer,omitempty"`
-	Releases  []gameRelease `json:"releases,omitempty"`
+	ID             string        `json:"id"`
+	Title          string        `json:"title"`
+	Developer      string        `json:"developer,omitempty"`
+	Releases       []gameRelease `json:"releases,omitempty"`
+	PrimaryRelease *gameRelease  `json:"primaryRelease,omitempty"`
+	ExactTitle     bool          `json:"exactTitle,omitempty"`
 }
 
 func (s *gameMetadataStore) identifyAvailable(client *igdbClient) bool {
@@ -249,7 +252,7 @@ func (s *gameMetadataStore) searchMatches(w http.ResponseWriter, r *http.Request
 		}
 		result.Source, result.More = igdbSource, more
 		for _, record := range records {
-			result.Matches = append(result.Matches, record.summary())
+			result.Matches = append(result.Matches, record.searchSummary(query, true))
 		}
 	} else {
 		s.database.search(item.Platform, query, &result)
@@ -271,7 +274,45 @@ func (rec metadataRecord) summary() matchCandidate {
 	if len(releases) > 3 {
 		releases = releases[:3]
 	}
-	return matchCandidate{rec.ID, rec.key.title, rec.details.Developer, releases}
+	return matchCandidate{ID: rec.ID, Title: rec.key.title, Developer: rec.details.Developer, Releases: releases}
+}
+
+func exactMatchTitle(a, b string) bool {
+	return strings.EqualFold(strings.Join(strings.Fields(a), " "), strings.Join(strings.Fields(b), " "))
+}
+
+func (rec metadataRecord) searchSummary(query string, online bool) matchCandidate {
+	candidate := rec.summary()
+	candidate.Releases = rec.details.Releases
+	candidate.ExactTitle = exactMatchTitle(rec.key.title, query)
+	candidate.PrimaryRelease = rec.primaryRelease
+	if !online {
+		for _, release := range rec.details.Releases {
+			if localReleaseMatchesPlatform(release.Label, rec.key.platform) &&
+				(candidate.PrimaryRelease == nil || release.Date < candidate.PrimaryRelease.Date) {
+				candidate.PrimaryRelease = &release
+			}
+		}
+	}
+	return candidate
+}
+
+func localReleaseMatchesPlatform(label, platform string) bool {
+	name, _, qualified := strings.Cut(label, "·")
+	switch strings.ToLower(strings.TrimSpace(name)) {
+	case "nes", "nintendo entertainment system", "family computer", "famicom", "family computer (famicom)":
+		return platform == "nes"
+	case "snes", "super nintendo entertainment system", "super nintendo", "super famicom":
+		return platform == "snes"
+	case "playstation", "psx", "ps1":
+		return platform == "psx"
+	case "game boy advance", "gba":
+		return platform == "gba"
+	case "worldwide", "japan", "north america", "europe", "australia", "new zealand", "asia", "china", "south korea", "korea", "brazil", "south america", "latin america":
+		// Legacy region-only labels describe the entry's assigned platform.
+		return !qualified
+	}
+	return false
 }
 
 func (s *gameMetadataStore) validMatch(id, platform string) bool {
@@ -323,25 +364,27 @@ func (db *metadataDatabase) search(platform, query string, result *matchResults)
 	if len(terms) == 0 {
 		return
 	}
-	for _, record := range db.ordered {
-		if record.key.platform != platform {
-			continue
-		}
-		found := true
-		for _, word := range terms {
-			if !strings.Contains(record.keywords, word) {
-				found = false
-				break
+	for _, exact := range []bool{true, false} {
+		for _, record := range db.ordered {
+			if record.key.platform != platform || exactMatchTitle(record.key.title, query) != exact {
+				continue
 			}
+			found := true
+			for _, word := range terms {
+				if !strings.Contains(record.keywords, word) {
+					found = false
+					break
+				}
+			}
+			if !found {
+				continue
+			}
+			if len(result.Matches) == 30 {
+				result.More = true
+				return
+			}
+			result.Matches = append(result.Matches, record.searchSummary(query, false))
 		}
-		if !found {
-			continue
-		}
-		if len(result.Matches) == 30 {
-			result.More = true
-			break
-		}
-		result.Matches = append(result.Matches, record.summary())
 	}
 }
 

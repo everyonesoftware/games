@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/url"
 	"slices"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -86,11 +87,11 @@ func (c *igdbClient) search(ctx context.Context, platform, query string) ([]meta
 	}
 	// Use the local matcher's Unicode word characters only. Quotes, backslashes,
 	// semicolons and other APICalypse syntax never enter the search literal.
-	query = searchText(baseMetadataTitle(strings.TrimSpace(query)))
-	if !validSearchQuery(query) {
+	terms := searchText(baseMetadataTitle(strings.TrimSpace(query)))
+	if !validSearchQuery(terms) {
 		return nil, false, nil
 	}
-	body := igdbFields + fmt.Sprintf(`search "%s"; where %s; limit %d;`, query, igdbPlatformFilter(ids), igdbSearchLimit+1)
+	body := igdbFields + fmt.Sprintf(`search "%s"; where %s; limit %d;`, terms, igdbPlatformFilter(ids), igdbSearchLimit+1)
 	rows, err := c.games(ctx, body, igdbSearchLimit+1)
 	if err != nil {
 		return nil, false, err
@@ -105,6 +106,9 @@ func (c *igdbClient) search(ctx context.Context, platform, query string) ([]meta
 		seen[rec.ID] = true
 		matches = append(matches, rec)
 	}
+	sort.SliceStable(matches, func(i, j int) bool {
+		return exactMatchTitle(matches[i].key.title, query) && !exactMatchTitle(matches[j].key.title, query)
+	})
 	if len(matches) > igdbSearchLimit {
 		matches = matches[:igdbSearchLimit]
 	}
@@ -198,11 +202,9 @@ func (g igdbGame) record(platform string, platformIDs []int) metadataRecord {
 			break
 		}
 	}
+	var primary *gameRelease
 	seenReleases := make(map[gameRelease]bool)
 	for _, release := range g.Releases {
-		if len(details.Releases) == maxMetadataList {
-			break
-		}
 		label, date := platformNames[release.Platform], release.exactDate()
 		if label == "" || date == "" {
 			continue
@@ -211,12 +213,19 @@ func (g igdbGame) record(platform string, platformIDs []int) metadataRecord {
 			label += " · " + region
 		}
 		value := gameRelease{Label: label, Date: date}
-		if !seenReleases[value] {
+		if slices.Contains(platformIDs, release.Platform) && (primary == nil || value.Date < primary.Date) {
+			primary = &value
+		}
+		if len(details.Releases) < maxMetadataList && !seenReleases[value] {
 			details.Releases = append(details.Releases, value)
 			seenReleases[value] = true
 		}
 	}
-	return metadataRecord{ID: fmt.Sprintf("igdb-%d", g.ID), key: gameMetadataKey{platform, g.Name}, details: details}
+	if primary != nil && !seenReleases[*primary] {
+		// Keep the supported release in the saved details even if ports filled the list.
+		details.Releases[maxMetadataList-1] = *primary
+	}
+	return metadataRecord{ID: fmt.Sprintf("igdb-%d", g.ID), key: gameMetadataKey{platform, g.Name}, details: details, primaryRelease: primary}
 }
 
 func (c *igdbClient) games(ctx context.Context, body string, limit int) ([]igdbGame, error) {

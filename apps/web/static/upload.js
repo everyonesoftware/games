@@ -1,3 +1,5 @@
+import {maxMatchPayload} from './identify-picker.js';
+
 const endpoint = '/api/v1/imports';
 const detected = new Map([['nes', 'nes'], ['sfc', 'snes'], ['smc', 'snes'], ['chd', 'psx'], ['pbp', 'psx'], ['gba', 'gba']]);
 const generic = new Set(['bin', 'rom']);
@@ -77,7 +79,7 @@ export function setupUpload({ $, platforms, getJSON, getAccount, workspaceSessio
   const matchLookup = async (context, platform, title, cancel, q) => {
     const params = new URLSearchParams({platform, title});
     if (q !== undefined) params.set('q', q);
-    return readJSON(await privateRequest(context, `/api/v1/game-matches?${params}`, {cancel}), 300 << 10);
+    return readJSON(await privateRequest(context, `/api/v1/game-matches?${params}`, {cancel}), maxMatchPayload);
   };
   const clearRows = () => {
     for (const row of rows) row.lookup?.abort();
@@ -125,7 +127,8 @@ export function setupUpload({ $, platforms, getJSON, getAccount, workspaceSessio
         match.hidden = !limits?.identify || !row.platform || Boolean(row.issue);
         const resolved = row.match || row.preview?.suggested;
         if (resolved) {
-          const releases = resolved.releases?.map(release => `${release.label} (${release.date.slice(0, 4)})`).join(', ');
+          const dates = row.match ? [resolved.primaryRelease].filter(Boolean) : resolved.releases;
+          const releases = dates?.map(release => `${release.label} (${release.date.slice(0, 4)})`).join(', ');
           matchText.replaceChildren(element('strong', resolved.title));
           if (releases) matchText.append(element('small', releases));
         } else matchText.textContent = row.preview?.ambiguous ? 'Multiple database matches' : row.preview ? 'No database match' :
