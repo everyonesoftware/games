@@ -293,7 +293,7 @@ jobs:
         id: services_capture
         if: steps.services_metadata.outcome == 'success'
         continue-on-error: true
-        uses: everyonesoftware/workflows-common/actions/capture-image-v1@e7f98fea3c064e15ca3c7781c970627b4442da23
+        uses: everyonesoftware/workflows-common/actions/capture-image-v1@21a071fdb747a8a652c88475ad71158af411c7eb
         with:
           digest: ${{ steps.services_metadata.outputs.digest }}
           tags: ${{ steps.services_metadata.outputs.tags }}
@@ -325,7 +325,7 @@ jobs:
     permissions:
       contents: read
       id-token: write
-    uses: everyonesoftware/workflows-common/.github/workflows/notify-image-v1.yml@e7f98fea3c064e15ca3c7781c970627b4442da23
+    uses: everyonesoftware/workflows-common/.github/workflows/notify-image-v1.yml@21a071fdb747a8a652c88475ad71158af411c7eb
     with:
       artifact: ${{ needs.release.outputs.services_artifact }}
       services-url: ${{ vars.SERVICES_PUBLISH_URL }}
